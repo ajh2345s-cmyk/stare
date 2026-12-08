@@ -193,18 +193,18 @@
                     <span id="picture-match-score-box">내 점수 <strong id="picture-match-score">0점</strong></span>
                     <span id="picture-match-countdown" class="card-round-countdown"></span>
                 </div>
+                <p id="picture-match-status" class="card-game-status" role="status"></p>
             </div>
             <div class="picture-match-deck">
                 <section class="picture-match-card target-card" aria-labelledby="picture-match-target-label">
                     <h3 id="picture-match-target-label">찾아야 할 카드</h3>
-                    <div id="picture-match-target" class="picture-match-grid"></div>
+                    <div id="picture-match-target" class="picture-match-circle"></div>
                 </section>
                 <section class="picture-match-card own-card" aria-labelledby="picture-match-own-label">
                     <h3 id="picture-match-own-label">내 카드</h3>
-                    <div id="picture-match-own" class="picture-match-grid"></div>
+                    <div id="picture-match-own" class="picture-match-circle"></div>
                 </section>
             </div>
-            <p id="picture-match-status" class="card-game-status" role="status"></p>
         </section>
 
         <div id="math-stairs-game-area" style="display:none; position:absolute; inset:0; width:100%; height:100%; z-index:2200; background:#111827;">
@@ -314,6 +314,11 @@
                         </select>
                         <label for="fruit-bell-round-count">라운드 수</label>
                         <input id="fruit-bell-round-count" type="number" min="1" max="30" value="5">
+                        <label for="fruit-bell-advance-mode">라운드 진행</label>
+                        <select id="fruit-bell-advance-mode">
+                            <option value="AUTO">자동 넘기기</option>
+                            <option value="MANUAL">교사 넘기기</option>
+                        </select>
                     </div>
                 </div>
 
@@ -321,6 +326,8 @@
                     <div class="admin-setting-grid">
                         <label for="picture-match-round-count">라운드 수</label>
                         <input id="picture-match-round-count" type="number" min="1" max="30" value="5">
+                        <label for="picture-match-seconds">제한시간(초)</label>
+                        <input id="picture-match-seconds" type="number" min="1" max="120" value="10">
                     </div>
                 </div>
 

@@ -1,6 +1,6 @@
 const { rankLines } = require('../rankUtils');
 const shuffled = require('./shuffle');
-const { enrollScoreboard, rankScoreboard, revealCardRound } = require('./card_rounds');
+const { openScoredRound, awardCorrectAnswer, rankScoreboard, scheduleCardRoundEnd } = require('./card_rounds');
 
 const FRUITS = [
     { name: '사과', icon: '🍎' },
@@ -11,6 +11,7 @@ const FRUITS = [
 const COUNTS = [1, 1, 2, 2, 3, 3, 4, 4, 5];
 const FRUIT_DECK = FRUITS.flatMap((_, fruit) => COUNTS.map(count => ({ fruit, count })));
 const TURN_MS = 2200;
+const ANSWER_WINDOW_MS = 5000;
 
 function fiveOfAKind(cards) {
     const totals = FRUITS.map(() => 0);
@@ -24,6 +25,7 @@ module.exports = {
     run(store, logic) {
         store.data.fruitBell = {
             maxRounds: store.settings.fruitBellRounds,
+            advanceMode: store.settings.fruitBellAdvanceMode,
             roundNumber: 0,
             cards: Array(store.settings.fruitBellSeats).fill(null),
             deck: shuffled(FRUIT_DECK),
@@ -42,8 +44,7 @@ module.exports = {
             this.endGame(store, logic);
             return;
         }
-        store.openRound({ number: ++game.roundNumber });
-        enrollScoreboard(store, game.scores);
+        openScoredRound(store, game.scores, { number: ++game.roundNumber });
         game.cards.fill(null);
         this.flipNext(store);
         this.updateRanking(store);
@@ -57,13 +58,18 @@ module.exports = {
             roundId: round.roundId,
             roundNumber: round.number,
             totalRounds: game.maxRounds,
+            participantCount: round.participantCount,
+            advanceMode: game.advanceMode,
             serverNow: Date.now(),
             closed: store.data.roundClosed,
+            endsAt: round.endsAt,
             cards: game.cards.map(card => card && { ...card, ...FRUITS[card.fruit] }),
             turn: game.turn,
             seat: game.seat,
-            result: round.result ?? null,
+            winningFruits: store.data.roundClosed ? fiveOfAKind(game.cards) : [],
             tried: game.tried.has(player),
+            answer: round.answers.get(player) ?? null,
+            correctCount: round.answers.size,
             score: game.scores.get(player) ?? null
         };
     },
@@ -78,35 +84,52 @@ module.exports = {
         game.tried.clear();
         game.flipAt = Date.now() + TURN_MS;
         store.timerTask = setTimeout(() => {
-            if (store.gameState === 'PLAYING' && store.data.round === round && !store.data.roundClosed) this.flipNext(store);
+            if (store.gameState === 'PLAYING' && store.data.round === round && !store.data.roundClosed && round.endsAt === null) {
+                this.flipNext(store);
+            }
         }, TURN_MS);
         store.io.emit('fruitBellState', this.publicState(store));
     },
 
     handleInput(store, logic, id, turn) {
-        if (store.gameMode !== 'FRUIT_BELL' || !store.canPlay(id) || store.data.roundClosed) return;
+        if (store.gameMode !== 'FRUIT_BELL' || !store.canPlay(id)) return;
         const game = store.data.fruitBell;
+        const round = store.data.round;
         const player = store.players[id];
-        if (turn !== game.turn || game.tried.has(player) || Date.now() >= game.flipAt) return;
+        const now = Date.now();
+        const collectingAnswers = round.endsAt !== null;
+        if (!store.canAnswerRound(round.roundId) || turn !== game.turn || game.tried.has(player) ||
+            round.answers.has(player) || (!collectingAnswers && now >= game.flipAt)) return;
 
-        game.tried.add(player);
-        const fruitIds = fiveOfAKind(game.cards);
-        const correct = fruitIds.length > 0;
-        const score = game.scores.get(player) + (correct ? 1 : -1);
-        game.scores.set(player, score);
-        store.io.to(id).emit('fruitBellFeedback', { roundId: store.data.round.roundId, turn, correct, score });
-        if (correct) this.closeRound(store, logic, { winner: player.name, fruitIds });
+        let answer = null;
+        if (collectingAnswers || fiveOfAKind(game.cards).length) {
+            answer = awardCorrectAnswer(round, game.scores, player);
+            if (!collectingAnswers) {
+                round.endsAt = now + ANSWER_WINDOW_MS;
+                scheduleCardRoundEnd(store, round, () => this.closeRound(store, logic));
+            }
+        } else {
+            game.tried.add(player);
+            game.scores.set(player, game.scores.get(player) - 1);
+        }
+        store.io.to(id).emit('fruitBellFeedback', { roundId: round.roundId, turn, answer, score: game.scores.get(player) });
+        if (answer) store.io.emit('fruitBellState', this.publicState(store));
         this.updateRanking(store);
     },
 
-    closeRound(store, logic, result) {
-        revealCardRound(store, result,
-            () => store.io.emit('fruitBellState', this.publicState(store)),
-            () => this.startRound(store, logic));
+    closeRound(store, logic) {
+        if (!store.closeRound()) return;
+        store.clearAllTimers();
+        if (store.data.fruitBell.advanceMode === 'MANUAL') store.io.emit('fruitBellState', this.publicState(store));
+        else this.startRound(store, logic);
+    },
+
+    nextRound(store, logic) {
+        if (store.data.fruitBell.advanceMode === 'MANUAL' && store.data.roundClosed) this.startRound(store, logic);
     },
 
     forceRoundEnd(store, logic) {
-        this.closeRound(store, logic, { winner: null, fruitIds: fiveOfAKind(store.data.fruitBell.cards) });
+        this.closeRound(store, logic);
     },
 
     checkFinish(store, logic) {

@@ -91,54 +91,76 @@
 .fruit-bell-ring:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 2px 0 #a85721; }
 .fruit-bell-ring:disabled { opacity: 0.62; cursor: default; box-shadow: none; }
 
-#picture-match-game-area { color: #13473f; background: radial-gradient(ellipse at 50% 8%, #edf9f4, #cce9df); }
-.picture-match-deck { width: min(100%, 440px); flex: none; display: grid; gap: 10px; }
-
-.picture-match-card {
-    padding: 9px 12px 12px;
-    border: 2px solid #82ae9e;
-    border-radius: 17px;
-    background: #fcfffd;
-    box-shadow: 0 3px 0 #79a59a40;
+#picture-match-game-area {
+    gap: 9px;
+    color: #15473c;
+    background: radial-gradient(ellipse at 50% 8%, #effaf3, #c9e5da);
 }
 
-.picture-match-card h3 { margin: 0 0 6px; font-size: clamp(14px, 2.9vw, 18px); }
-.picture-match-card:has(.picture-match-grid:empty) { display: none; }
-.picture-match-card.own-card { border-color: #328371; }
-.picture-match-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+#picture-match-game-area .card-game-status { margin: 3px 0 0; min-height: 1.35em; }
+.picture-match-deck { width: 100%; flex: none; display: grid; justify-items: center; gap: 9px; }
+.picture-match-card { width: min(100%, clamp(154px, 30dvh, 244px)); }
+.picture-match-card.own-card { width: min(100%, clamp(202px, 37dvh, 298px)); }
+.picture-match-card h3 { margin: 0 0 3px; font-size: clamp(13px, 2.9vw, 17px); }
+.picture-match-card:has(.picture-match-circle:empty) { display: none; }
+
+.picture-match-circle {
+    position: relative;
+    container-type: inline-size;
+    width: 100%;
+    aspect-ratio: 1;
+    box-sizing: border-box;
+    border: 3px solid #77aa99;
+    border-radius: 50%;
+    background: radial-gradient(circle, #fffef6 0 66%, #f0f5e9 66.5% 71%, #fffef6 71.5%);
+    box-shadow: 0 4px 0 #26594b24;
+}
+
+.own-card .picture-match-circle {
+    border-color: #277968;
+    background: radial-gradient(circle, #fcfffa 0 66%, #def0e5 66.5% 71%, #fcfffa 71.5%);
+}
 
 .picture-tile {
+    position: absolute;
+    transform: translate(-50%, -50%);
     display: grid;
     place-items: center;
-    min-height: clamp(44px, 10dvh, 76px);
+    width: clamp(44px, 25cqw, 80px);
+    aspect-ratio: 1;
     padding: 0;
     border: 2px solid transparent;
-    border-radius: 12px;
+    border-radius: 50%;
     box-sizing: border-box;
-    background: #eff7f2;
-    color: #13473f;
-    font-size: clamp(26px, 6vw, 48px);
+    background: transparent;
+    color: #15473c;
+    font-size: clamp(21px, 6vw, 39px);
+    font-size: clamp(20px, 15cqw, 42px);
     line-height: 1;
 }
 
-button.picture-tile { border-color: #c5e2d5; background: #e4f3ed; cursor: pointer; touch-action: manipulation; }
+button.picture-tile { background: #e7f3ea88; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 button.picture-tile:disabled { cursor: default; opacity: 1; }
 button.picture-tile.picture-wrong { border-color: #b75b53; background: #fde4dd; }
-.picture-match-grid .picture-tile.picture-correct { border-color: #38884f; background: #dbf3ce; }
-.picture-tile span { transform: rotate(var(--picture-angle)) scale(var(--picture-scale)); }
+.picture-tile.picture-correct { border-color: #38884f; background: #dbf3ce; }
+.picture-tile span { pointer-events: none; transform: rotate(var(--picture-angle)) scale(var(--picture-scale)); }
 .fruit-bell-ring:focus-visible, button.picture-tile:focus-visible { outline: 3px solid #235bbb; outline-offset: 2px; }
 
 @media (max-width: 410px) {
     .classroom-card-game { padding-inline: 10px; gap: 11px; }
     .fruit-card { border-radius: 10px; }
     .fruit-bell-ring { border-radius: 13px; }
+    #picture-match-game-area { gap: 6px; }
+    #picture-match-game-area .card-game-guide p, #picture-match-game-area .card-game-stats { font-size: 14px; }
+    #picture-match-game-area .card-game-stats { gap: 3px 10px; }
+    #picture-match-game-area .card-game-status { font-size: 14px; }
+    .picture-match-deck { gap: 6px; }
+    .picture-match-card { width: min(100%, clamp(154px, 28dvh, 228px)); }
+    .picture-match-card.own-card { width: min(100%, clamp(202px, 35dvh, 280px)); }
 }
 
 @media (max-height: 500px) and (orientation: landscape) {
     .classroom-card-game { padding-top: 32px; gap: 7px; }
     .card-game-guide p { font-size: 15px; }
-    .picture-match-card { padding-block: 4px 6px; }
-    .picture-match-card h3 { margin-bottom: 3px; }
-    .picture-match-grid { gap: 4px; }
-    .picture-tile { font-size: 30px; }
+    .picture-match-deck { gap: 6px; }
 }

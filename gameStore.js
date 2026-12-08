@@ -31,7 +31,9 @@ module.exports = {
         sudokuDifficulty: 'EASY',
         fruitBellSeats: 3,
         fruitBellRounds: 5,
-        pictureMatchRounds: 5
+        fruitBellAdvanceMode: 'AUTO',
+        pictureMatchRounds: 5,
+        pictureMatchSeconds: 10
     },
 
     students() {

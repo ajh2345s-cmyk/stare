@@ -11,7 +11,7 @@ let mathStairsState = null;
 let mathStairsPlayers = [];
 const gameplayTimers = new Set();
 const roundGames = ['BOND', 'WOLF', 'MISSING', 'MEMORY'];
-const automaticRoundGames = ['FRUIT_BELL', 'PICTURE_MATCH'];
+const cardRoundGames = ['FRUIT_BELL', 'PICTURE_MATCH'];
 const narrowScreen = window.matchMedia('(max-width: 600px)');
 
 let updownBuffer = '';
@@ -161,7 +161,7 @@ function updateSudokuSettings() { socket.emit('setSudokuSettings', { type: $('su
 
 function confirmReset() { if (confirm("대기실로 돌아가시겠습니까?")) req('LOBBY'); }
 function confirmForceRoundEnd() {
-    const message = automaticRoundGames.includes(currentMode()) ? '이 라운드를 종료하시겠습니까?' :
+    const message = cardRoundGames.includes(currentMode()) ? '이 라운드를 종료하시겠습니까?' :
         '진행 중인 라운드를 강제로 종료하시겠습니까? (미응답자는 오답처리)';
     if (confirm(message)) socket.emit('adminForceRoundEnd');
 }
@@ -257,6 +257,7 @@ function updateUI() {
     const playing = gameState === 'PLAYING';
     const waitingForTurn = playing && !isAdmin && !players[myId]?.isAlive;
     const hasRounds = roundGames.includes(game);
+    const manualFruitRounds = game === 'FRUIT_BELL' && round?.advanceMode === 'MANUAL';
     document.body.classList.toggle('student-view', !!myId && !isAdmin);
     let stuCount = Object.values(players).filter(p => !p.isAdmin).length;
     let onlineCount = Object.values(players).filter(p => !p.isAdmin && p.connected !== false).length;
@@ -268,7 +269,7 @@ function updateUI() {
     ['lobby-view', 'updown-game-area', 'fifty-game-area', 'bond-game-area', 'wolf-game-area', 'missing-game-area', 'memory-game-area', 'math-stairs-game-area', 'sudoku-game-area', 'fruit-bell-game-area', 'picture-match-game-area', 'live-rank', 'status-panel'].forEach(id => safeDisplay(id, 'none'));
 
     safeDisplay('game-waiting', waitingForTurn ? 'grid' : 'none');
-    if (waitingForTurn) safeText('game-waiting', hasRounds || automaticRoundGames.includes(game) ? '다음 문제부터 참여할 수 있어요.' : '다음 판부터 참여할 수 있어요.');
+    if (waitingForTurn) safeText('game-waiting', hasRounds || cardRoundGames.includes(game) ? '다음 문제부터 참여할 수 있어요.' : '다음 판부터 참여할 수 있어요.');
     if (mode !== 'LOBBY' && (isAdmin || isStudentRankVisible)) safeDisplay('live-rank', 'block');
 
     if (isAdmin) {
@@ -288,7 +289,7 @@ function updateUI() {
         else {
             safeDisplay('admin-stop-btn', 'block');
             safeDisplay('setting-row-' + gameElementName(game), 'block');
-            if (automaticRoundGames.includes(game)) {
+            if (cardRoundGames.includes(game)) {
                 $('setting-row-' + gameElementName(game)).querySelectorAll('input, select').forEach(input => {
                     input.disabled = gameState !== 'WAITING';
                 });
@@ -296,11 +297,13 @@ function updateUI() {
             if (game === 'UPDOWN') safeDisplay('admin-updown-answer-box', 'block');
             if (gameState === 'WAITING') safeDisplay('admin-start-btn', 'block');
             else safeDisplay('admin-force-end-btn', 'block');
-            if (playing && hasRounds) {
+            if (playing && (hasRounds || manualFruitRounds)) {
                 safeDisplay('admin-next-btn', 'block');
                 $('admin-next-btn').disabled = !round?.closed;
+                safeText('admin-next-btn', manualFruitRounds ?
+                    (round.roundNumber === round.totalRounds ? '결과 보기' : '다음 라운드') : '▶ 다음 문제/라운드');
             }
-            if (playing && (hasRounds || automaticRoundGames.includes(game))) {
+            if (playing && (hasRounds || cardRoundGames.includes(game))) {
                 safeDisplay('admin-force-round-end-btn', 'block');
                 $('admin-force-round-end-btn').disabled = !round || round.closed;
             }

@@ -6,11 +6,15 @@ const cardGames = (() => {
     let pictureState = null;
     let pictureScore = 0;
     let picturePending = false;
-    let revealTimer = null;
+    let countdownTimer = null;
+
+    function acceptsAnswer(view) {
+        return view && !view.closed && !view.answer && (view.endsAt === null || serverTime() < view.endsAt);
+    }
 
     function setInputAvailability() {
-        $('fruit-bell-ring').disabled = !canPlay() || !fruitState || fruitState.tried || fruitState.closed || bellPending;
-        const allowPictures = canPlay() && !!pictureState && !pictureState.closed && !picturePending;
+        $('fruit-bell-ring').disabled = !canPlay() || !acceptsAnswer(fruitState) || fruitState.tried || bellPending;
+        const allowPictures = canPlay() && acceptsAnswer(pictureState) && !picturePending;
         $('picture-match-own').querySelectorAll('button').forEach(button => { button.disabled = !allowPictures; });
     }
 
@@ -26,22 +30,31 @@ const cardGames = (() => {
         return isAdmin || canPlay();
     }
 
-    function showRevealCountdown(id, data) {
-        cancelDelay(revealTimer);
-        if (!data.result) {
+    function showCountdown(id, data) {
+        cancelDelay(countdownTimer);
+        if (data.closed || data.endsAt === null) {
             safeText(id, '');
             return;
         }
-        const remaining = Math.max(0, data.result.advanceAt - serverTime());
+        const remaining = Math.max(0, data.endsAt - serverTime());
         const seconds = Math.ceil(remaining / 1000);
-        const next = data.roundNumber === data.totalRounds ? '결과' : '다음 라운드';
-        safeText(id, `${next}까지 ${seconds}초`);
-        if (remaining > 0) revealTimer = afterDelay(() => showRevealCountdown(id, data), remaining - (seconds - 1) * 1000);
+        safeText(id, `남은 시간 ${seconds}초`);
+        if (remaining > 0) countdownTimer = afterDelay(() => showCountdown(id, data), remaining - (seconds - 1) * 1000);
+        else setInputAvailability();
+    }
+
+    function roundLabel(data) {
+        const label = `라운드 ${data.roundNumber} / ${data.totalRounds}`;
+        return isAdmin ? `${label} · 참여 ${data.participantCount}명` : label;
+    }
+
+    function answerLabel(answer) {
+        return `${answer.place}번째 정답! +${answer.points}점`;
     }
 
     function finish() {
-        cancelDelay(revealTimer);
-        revealTimer = null;
+        cancelDelay(countdownTimer);
+        countdownTimer = null;
         safeText('fruit-bell-countdown', '');
         safeText('picture-match-countdown', '');
         setInputAvailability();
@@ -85,7 +98,9 @@ const cardGames = (() => {
         configuredSeats = settings.fruitBellSeats;
         $('fruit-bell-seat-count').value = configuredSeats;
         $('fruit-bell-round-count').value = settings.fruitBellRounds;
+        $('fruit-bell-advance-mode').value = settings.fruitBellAdvanceMode;
         $('picture-match-round-count').value = settings.pictureMatchRounds;
+        $('picture-match-seconds').value = settings.pictureMatchSeconds;
         if (!fruitState) showFruitSeats(Array(configuredSeats).fill(null), -1);
     }
 
@@ -111,23 +126,28 @@ const cardGames = (() => {
     }
 
     function renderFruitBell(data) {
-        if (data.turn !== fruitState?.turn || data.result) bellPending = false;
-        fruitState = data;
+        const previous = fruitState;
+        const sameTurn = previous?.roundId === data.roundId && previous.turn === data.turn;
+        if (!sameTurn || data.closed) bellPending = false;
+        fruitState = { ...data };
         if (data.score !== null) fruitScore = data.score;
+        else if (sameTurn) {
+            fruitState.answer = previous.answer;
+            fruitState.tried = previous.tried;
+        }
         safeDisplay('fruit-bell-score-box', isAdmin ? 'none' : 'inline');
         safeText('fruit-bell-score', `${fruitScore}점`);
-        safeText('fruit-bell-progress', `라운드 ${data.roundNumber} / ${data.totalRounds}`);
-        showFruitSeats(data.cards, data.seat, data.result?.fruitIds);
-        if (data.result) {
-            const names = [...new Set(data.cards.filter(card => card && data.result.fruitIds.includes(card.fruit)).map(card => card.name))];
-            const message = data.result.winner ?
-                (data.result.winner === players[myId]?.name ? '가장 먼저 눌렀어요. +1점' : `${data.result.winner}님이 먼저 눌렀어요.`) :
-                '선생님이 라운드를 종료했어요.';
-            const answer = names.length ? `${names.join('·')} ${names.length > 1 ? '각각 ' : ''}5개! ` : '';
-            safeText('fruit-bell-status', answer + message);
-        } else if (data.tried) safeText('fruit-bell-status', '다음 카드가 펼쳐지면 다시 누를 수 있어요.');
+        safeText('fruit-bell-progress', roundLabel(data));
+        showFruitSeats(data.cards, data.seat, data.winningFruits);
+        if (data.closed) {
+            const names = [...new Set(data.cards.filter(card => card && data.winningFruits.includes(card.fruit)).map(card => card.name))];
+            const solution = names.length ? `${names.join('·')} ${names.length > 1 ? '각각 ' : ''}5개 · ` : '';
+            safeText('fruit-bell-status', `${solution}정답 ${data.correctCount}명. 교사가 다음으로 넘겨요.`);
+        } else if (fruitState.answer) safeText('fruit-bell-status', answerLabel(fruitState.answer));
+        else if (data.endsAt !== null) safeText('fruit-bell-status', '지금 펼쳐진 카드로 종을 칠 수 있어요.');
+        else if (fruitState.tried) safeText('fruit-bell-status', '다음 카드가 펼쳐지면 다시 누를 수 있어요.');
         else safeText('fruit-bell-status', `자동 ${data.seat + 1}의 카드가 펼쳐졌어요.`);
-        showRevealCountdown('fruit-bell-countdown', data);
+        showCountdown('fruit-bell-countdown', data);
         setInputAvailability();
     }
 
@@ -136,14 +156,21 @@ const cardGames = (() => {
     }
 
     function drawPictureCard(element, pictures, interactive, solutionId) {
-        const tiles = (pictures || []).map((picture, index) => {
+        const sizes = [0.98, 0.76, 1.18, 0.87, 1.07, 0.82, 1.14, 0.91];
+        const shift = pictures[0].id;
+        const tilt = (shift % 5 - 2) * 0.07;
+        const tiles = pictures.map((picture, index) => {
             const tile = document.createElement(interactive ? 'button' : 'span');
             tile.className = 'picture-tile';
             tile.classList.toggle('picture-correct', picture.id === solutionId);
             tile.dataset.pictureId = picture.id;
             tile.setAttribute('aria-label', picture.name);
-            tile.style.setProperty('--picture-angle', `${(picture.id * 3 + index * 5) % 21 - 10}deg`);
-            tile.style.setProperty('--picture-scale', 0.86 + ((picture.id + index) % 4) * 0.1);
+            const angle = -Math.PI / 2 + (index - 1) * 2 * Math.PI / (pictures.length - 1) + tilt;
+            const radius = index === 0 ? 0 : 31;
+            tile.style.left = `${50 + Math.cos(angle) * radius}%`;
+            tile.style.top = `${50 + Math.sin(angle) * radius}%`;
+            tile.style.setProperty('--picture-angle', `${(picture.id * 3 + index * 5) % 35 - 17}deg`);
+            tile.style.setProperty('--picture-scale', sizes[(index + shift) % sizes.length]);
             const icon = document.createElement('span');
             icon.setAttribute('aria-hidden', 'true');
             icon.textContent = picture.icon;
@@ -151,7 +178,7 @@ const cardGames = (() => {
             if (interactive) {
                 tile.type = 'button';
                 tile.addEventListener('click', () => {
-                    if (picturePending || !pictureState || pictureState.closed) return;
+                    if (picturePending || !acceptsAnswer(pictureState)) return;
                     if (sendPlay('pictureMatchSelect', picture.id)) {
                         picturePending = true;
                         setInputAvailability();
@@ -169,20 +196,16 @@ const cardGames = (() => {
         pictureState = data;
         if (data.score !== null) pictureScore = data.score;
         picturePending = false;
-        drawPictureCard($('picture-match-target'), data.targetCard, false, data.result?.solution.id);
-        drawPictureCard(own, data.ownCard, !isAdmin, data.result?.solution.id);
-        safeText('picture-match-progress', `라운드 ${data.roundNumber} / ${data.totalRounds}`);
+        drawPictureCard($('picture-match-target'), data.targetCard, false, data.answer?.pictureId);
+        drawPictureCard(own, data.ownCard, !isAdmin, data.answer?.pictureId);
+        safeText('picture-match-progress', roundLabel(data));
         safeDisplay('picture-match-score-box', isAdmin ? 'none' : 'inline');
         safeText('picture-match-score', `${pictureScore}점`);
         safeText('picture-match-own-label', isAdmin ? '학생 카드' : '내 카드');
-        if (data.result) {
-            const winner = data.result.winner;
-            const message = winner ? (winner === players[myId]?.name ? '가장 먼저 찾았어요. +1점' : `${winner}님이 먼저 찾았어요.`) : '선생님이 라운드를 종료했어요.';
-            safeText('picture-match-status', `정답은 ${data.result.solution.name}! ${message}`);
-        } else safeText('picture-match-status', '');
-        showRevealCountdown('picture-match-countdown', data);
+        safeText('picture-match-status', data.answer ? answerLabel(data.answer) : '');
+        showCountdown('picture-match-countdown', data);
         setInputAvailability();
-        if (restoreKeyboardFocus && !data.closed) own.querySelector('button')?.focus({ preventScroll: true });
+        if (restoreKeyboardFocus && acceptsAnswer(data)) own.querySelector('button')?.focus({ preventScroll: true });
     }
 
     function startPictureMatch(data) {
@@ -190,16 +213,19 @@ const cardGames = (() => {
     }
 
     function bind() {
-        $('fruit-bell-seat-count').addEventListener('change', event => {
-            if (isAdmin && socket.connected) socket.emit('setFruitBellSeats', Number(event.target.value));
-        });
-        for (const [id, event] of [['fruit-bell-round-count', 'setFruitBellRounds'], ['picture-match-round-count', 'setPictureMatchRounds']]) {
+        for (const [id, event] of [
+            ['fruit-bell-seat-count', 'setFruitBellSeats'],
+            ['fruit-bell-round-count', 'setFruitBellRounds'],
+            ['fruit-bell-advance-mode', 'setFruitBellAdvanceMode'],
+            ['picture-match-round-count', 'setPictureMatchRounds'],
+            ['picture-match-seconds', 'setPictureMatchSeconds']
+        ]) {
             $(id).addEventListener('change', input => {
-                if (isAdmin && socket.connected) socket.emit(event, Number(input.target.value));
+                if (isAdmin && socket.connected) socket.emit(event, input.target.value);
             });
         }
         $('fruit-bell-ring').addEventListener('click', () => {
-            if (!fruitState || fruitState.tried || fruitState.closed || bellPending) return;
+            if (!acceptsAnswer(fruitState) || fruitState.tried || bellPending) return;
             if (sendPlay('fruitBellRing', fruitState.turn)) {
                 bellPending = true;
                 setInputAvailability();
@@ -208,18 +234,27 @@ const cardGames = (() => {
         socket.on('fruitBellState', startFruitBell);
         socket.on('fruitBellFeedback', data => {
             if (fruitState?.roundId !== data.roundId || fruitState.turn !== data.turn || currentMode() !== 'FRUIT_BELL') return;
-            fruitState.tried = true;
+            fruitState.answer = data.answer;
+            fruitState.tried = !data.answer;
             fruitScore = data.score;
             bellPending = false;
             safeText('fruit-bell-score', `${fruitScore}점`);
-            if (!data.correct) safeText('fruit-bell-status', '정확히 5개인 과일이 없어요. −1점');
+            safeText('fruit-bell-status', data.answer ? answerLabel(data.answer) : '정확히 5개인 과일이 없어요. −1점');
             setInputAvailability();
         });
         socket.on('pictureMatchState', startPictureMatch);
         socket.on('pictureMatchScore', data => {
             if (pictureState?.roundId !== data.roundId) return;
+            pictureState.answer = data.answer;
+            picturePending = false;
             pictureScore = data.score;
             safeText('picture-match-score', `${pictureScore}점`);
+            document.querySelectorAll('.picture-match-circle .picture-tile').forEach(tile => {
+                tile.classList.remove('picture-wrong');
+                tile.classList.toggle('picture-correct', Number(tile.dataset.pictureId) === data.answer.pictureId);
+            });
+            safeText('picture-match-status', answerLabel(data.answer));
+            setInputAvailability();
         });
         socket.on('pictureMatchWrong', data => {
             if (pictureState?.roundId !== data.roundId || pictureState.closed || currentMode() !== 'PICTURE_MATCH') return;

@@ -15,7 +15,7 @@ const sudoku = require('./games/sudoku');
 const wolf = require('./games/wolf');
 const fruitBell = require('./games/fruit_bell');
 const pictureMatch = require('./games/picture_match');
-const { MAX_CARD_ROUNDS } = require('./games/card_rounds');
+const { MAX_CARD_ROUNDS, MAX_PICTURE_SECONDS } = require('./games/card_rounds');
 
 const app = express();
 const server = http.createServer(app);
@@ -328,18 +328,24 @@ io.on('connection', (socket) => {
         store.settings.sudokuDifficulty = ['EASY', 'MEDIUM', 'HARD'].includes(data?.difficulty) ? data.difficulty : 'EASY';
         broadcastSettings();
     });
-    socket.on('setFruitBellSeats', value => {
-        if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING') return;
-        store.settings.fruitBellSeats = clampInt(value, 2, 4, store.settings.fruitBellSeats);
-        broadcastSettings();
-    });
-    for (const [event, setting] of [['setFruitBellRounds', 'fruitBellRounds'], ['setPictureMatchRounds', 'pictureMatchRounds']]) {
+    for (const [event, setting, min, max] of [
+        ['setFruitBellSeats', 'fruitBellSeats', 2, 4],
+        ['setFruitBellRounds', 'fruitBellRounds', 1, MAX_CARD_ROUNDS],
+        ['setPictureMatchRounds', 'pictureMatchRounds', 1, MAX_CARD_ROUNDS],
+        ['setPictureMatchSeconds', 'pictureMatchSeconds', 1, MAX_PICTURE_SECONDS]
+    ]) {
         socket.on(event, value => {
             if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING') return;
-            store.settings[setting] = clampInt(value, 1, MAX_CARD_ROUNDS, store.settings[setting]);
+            store.settings[setting] = clampInt(value, min, max, store.settings[setting]);
             broadcastSettings();
         });
     }
+    socket.on('setFruitBellAdvanceMode', value => {
+        if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING') return;
+        if (value !== 'AUTO' && value !== 'MANUAL') return;
+        store.settings.fruitBellAdvanceMode = value;
+        broadcastSettings();
+    });
 
     socket.on('adminNextRound', () => {
         try { if (store.players[socket.id]?.isAdmin) logic.nextRound(socket); }

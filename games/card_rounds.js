@@ -1,12 +1,28 @@
 const { competitionRanks } = require('../rankUtils');
 
-const ANSWER_DISPLAY_MS = 5000;
 const MAX_CARD_ROUNDS = 30;
+const MAX_PICTURE_SECONDS = 120;
 
-function enrollScoreboard(store, scores) {
-    for (const player of store.participants()) {
+function openScoredRound(store, scores, view, durationMs = null) {
+    const round = store.openRound(view, 0, durationMs);
+    const participants = store.participants();
+    round.participantCount = participants.length;
+    round.answers = new Map();
+    for (const player of participants) {
         if (!scores.has(player)) scores.set(player, 0);
     }
+    return round;
+}
+
+function awardCorrectAnswer(round, scores, player) {
+    if (round.answers.has(player)) return null;
+    const place = round.answers.size + 1;
+    const base = Math.ceil(round.participantCount / 2);
+    const points = place === 1 ? base + 1 : Math.max(1, base - place + 1);
+    const answer = { place, points };
+    round.answers.set(player, answer);
+    scores.set(player, scores.get(player) + points);
+    return answer;
 }
 
 function rankScoreboard(store, scores) {
@@ -16,17 +32,13 @@ function rankScoreboard(store, scores) {
     return competitionRanks(entries, entry => entry.score);
 }
 
-function revealCardRound(store, result, publish, advance) {
-    if (!store.closeRound()) return;
-    const round = store.data.round;
+function scheduleCardRoundEnd(store, round, onEnd) {
     clearTimeout(store.timerTask);
-    round.result = { ...result, advanceAt: Date.now() + ANSWER_DISPLAY_MS };
     store.timerTask = setTimeout(() => {
-        if (store.gameState !== 'PLAYING' || store.data.round !== round) return;
+        if (store.gameState !== 'PLAYING' || store.data.round !== round || store.data.roundClosed) return;
         store.timerTask = null;
-        advance();
-    }, ANSWER_DISPLAY_MS);
-    publish();
+        onEnd();
+    }, Math.max(0, round.endsAt - Date.now()));
 }
 
-module.exports = { MAX_CARD_ROUNDS, enrollScoreboard, rankScoreboard, revealCardRound };
+module.exports = { MAX_CARD_ROUNDS, MAX_PICTURE_SECONDS, openScoredRound, awardCorrectAnswer, rankScoreboard, scheduleCardRoundEnd };
