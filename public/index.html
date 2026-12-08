@@ -173,7 +173,6 @@
                 <div class="card-game-stats">
                     <span id="fruit-bell-progress"></span>
                     <span id="fruit-bell-score-box">내 점수 <strong id="fruit-bell-score">0점</strong></span>
-                    <span id="fruit-bell-countdown" class="card-round-countdown"></span>
                 </div>
             </div>
             <div id="fruit-bell-table" class="fruit-bell-table" data-seats="3">
@@ -328,6 +327,11 @@
                         <input id="picture-match-round-count" type="number" min="1" max="30" value="5">
                         <label for="picture-match-seconds">제한시간(초)</label>
                         <input id="picture-match-seconds" type="number" min="1" max="120" value="10">
+                        <label for="picture-match-advance-mode">라운드 진행</label>
+                        <select id="picture-match-advance-mode">
+                            <option value="AUTO">자동 넘기기</option>
+                            <option value="MANUAL">교사 넘기기</option>
+                        </select>
                     </div>
                 </div>
 

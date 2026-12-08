@@ -340,12 +340,17 @@ io.on('connection', (socket) => {
             broadcastSettings();
         });
     }
-    socket.on('setFruitBellAdvanceMode', value => {
-        if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING') return;
-        if (value !== 'AUTO' && value !== 'MANUAL') return;
-        store.settings.fruitBellAdvanceMode = value;
-        broadcastSettings();
-    });
+    for (const [event, setting] of [
+        ['setFruitBellAdvanceMode', 'fruitBellAdvanceMode'],
+        ['setPictureMatchAdvanceMode', 'pictureMatchAdvanceMode']
+    ]) {
+        socket.on(event, value => {
+            if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING') return;
+            if (value !== 'AUTO' && value !== 'MANUAL') return;
+            store.settings[setting] = value;
+            broadcastSettings();
+        });
+    }
 
     socket.on('adminNextRound', () => {
         try { if (store.players[socket.id]?.isAdmin) logic.nextRound(socket); }
@@ -369,7 +374,7 @@ io.on('connection', (socket) => {
     onPlay('memorySubmit', value => memory.handleInput(store, logic, socket.id, value), true);
     onPlay('sudokuProgress', board => sudoku.handleProgress(store, logic, socket.id, board));
     onPlay('sudokuSubmit', board => sudoku.handleProgress(store, logic, socket.id, board, true));
-    onPlay('fruitBellRing', turn => fruitBell.handleInput(store, logic, socket.id, turn), true);
+    onPlay('fruitBellRing', turn => fruitBell.handleInput(store, socket.id, turn), true);
     onPlay('pictureMatchSelect', pictureId => pictureMatch.handleInput(store, logic, socket.id, pictureId), true);
     onPlay('mathStairsProgress', value => mathStairs.handleProgress(store, socket.id, value));
     onPlay('mathStairsGameOver', value => mathStairs.handleGameOver(store, socket.id, value, logic));

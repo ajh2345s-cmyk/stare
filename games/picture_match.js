@@ -45,6 +45,7 @@ module.exports = {
             deck: makeDeck(),
             maxRounds: store.settings.pictureMatchRounds,
             timeLimitMs: store.settings.pictureMatchSeconds * 1000,
+            advanceMode: store.settings.pictureMatchAdvanceMode,
             roundNumber: 0,
             scores: new Map()
         };
@@ -77,11 +78,13 @@ module.exports = {
             roundNumber: round.number,
             totalRounds: game.maxRounds,
             participantCount: round.participantCount,
+            advanceMode: game.advanceMode,
             serverNow: Date.now(),
             endsAt: round.endsAt,
             closed: store.data.roundClosed,
             ownCard: round.ownCard,
             targetCard: round.targetCard,
+            solution: store.data.roundClosed ? round.solution : null,
             answer: answer ? { ...answer, pictureId: round.solution.id } : null,
             score: game.scores.get(player) ?? null
         };
@@ -107,7 +110,12 @@ module.exports = {
     closeRound(store, logic) {
         if (!store.closeRound()) return;
         store.clearAllTimers();
-        this.startRound(store, logic);
+        if (store.data.pictureMatch.advanceMode === 'MANUAL') store.io.emit('pictureMatchState', this.publicState(store));
+        else this.startRound(store, logic);
+    },
+
+    nextRound(store, logic) {
+        if (store.data.pictureMatch.advanceMode === 'MANUAL' && store.data.roundClosed) this.startRound(store, logic);
     },
 
     forceRoundEnd(store, logic) {

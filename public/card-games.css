@@ -99,8 +99,7 @@
 
 #picture-match-game-area .card-game-status { margin: 3px 0 0; min-height: 1.35em; }
 .picture-match-deck { width: 100%; flex: none; display: grid; justify-items: center; gap: 9px; }
-.picture-match-card { width: min(100%, clamp(154px, 30dvh, 244px)); }
-.picture-match-card.own-card { width: min(100%, clamp(202px, 37dvh, 298px)); }
+.picture-match-card { width: min(100%, clamp(180px, 32dvh, 268px)); }
 .picture-match-card h3 { margin: 0 0 3px; font-size: clamp(13px, 2.9vw, 17px); }
 .picture-match-card:has(.picture-match-circle:empty) { display: none; }
 
@@ -155,8 +154,7 @@ button.picture-tile.picture-wrong { border-color: #b75b53; background: #fde4dd; 
     #picture-match-game-area .card-game-stats { gap: 3px 10px; }
     #picture-match-game-area .card-game-status { font-size: 14px; }
     .picture-match-deck { gap: 6px; }
-    .picture-match-card { width: min(100%, clamp(154px, 28dvh, 228px)); }
-    .picture-match-card.own-card { width: min(100%, clamp(202px, 35dvh, 280px)); }
+    .picture-match-card { width: min(100%, clamp(180px, 31.5dvh, 224px)); }
 }
 
 @media (max-height: 500px) and (orientation: landscape) {

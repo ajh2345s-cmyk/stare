@@ -257,7 +257,7 @@ function updateUI() {
     const playing = gameState === 'PLAYING';
     const waitingForTurn = playing && !isAdmin && !players[myId]?.isAlive;
     const hasRounds = roundGames.includes(game);
-    const manualFruitRounds = game === 'FRUIT_BELL' && round?.advanceMode === 'MANUAL';
+    const manualCardRounds = cardRoundGames.includes(game) && round?.advanceMode === 'MANUAL';
     document.body.classList.toggle('student-view', !!myId && !isAdmin);
     let stuCount = Object.values(players).filter(p => !p.isAdmin).length;
     let onlineCount = Object.values(players).filter(p => !p.isAdmin && p.connected !== false).length;
@@ -297,10 +297,10 @@ function updateUI() {
             if (game === 'UPDOWN') safeDisplay('admin-updown-answer-box', 'block');
             if (gameState === 'WAITING') safeDisplay('admin-start-btn', 'block');
             else safeDisplay('admin-force-end-btn', 'block');
-            if (playing && (hasRounds || manualFruitRounds)) {
+            if (playing && (hasRounds || manualCardRounds)) {
                 safeDisplay('admin-next-btn', 'block');
                 $('admin-next-btn').disabled = !round?.closed;
-                safeText('admin-next-btn', manualFruitRounds ?
+                safeText('admin-next-btn', manualCardRounds ?
                     (round.roundNumber === round.totalRounds ? '결과 보기' : '다음 라운드') : '▶ 다음 문제/라운드');
             }
             if (playing && (hasRounds || cardRoundGames.includes(game))) {

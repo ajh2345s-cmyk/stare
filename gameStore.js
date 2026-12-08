@@ -33,7 +33,8 @@ module.exports = {
         fruitBellRounds: 5,
         fruitBellAdvanceMode: 'AUTO',
         pictureMatchRounds: 5,
-        pictureMatchSeconds: 10
+        pictureMatchSeconds: 10,
+        pictureMatchAdvanceMode: 'AUTO'
     },
 
     students() {

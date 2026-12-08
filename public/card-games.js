@@ -9,7 +9,7 @@ const cardGames = (() => {
     let countdownTimer = null;
 
     function acceptsAnswer(view) {
-        return view && !view.closed && !view.answer && (view.endsAt === null || serverTime() < view.endsAt);
+        return view && !view.closed && !view.answer && (!Number.isFinite(view.endsAt) || serverTime() < view.endsAt);
     }
 
     function setInputAvailability() {
@@ -30,16 +30,16 @@ const cardGames = (() => {
         return isAdmin || canPlay();
     }
 
-    function showCountdown(id, data) {
+    function showPictureCountdown(data) {
         cancelDelay(countdownTimer);
-        if (data.closed || data.endsAt === null) {
-            safeText(id, '');
+        if (data.closed) {
+            safeText('picture-match-countdown', '라운드 종료');
             return;
         }
         const remaining = Math.max(0, data.endsAt - serverTime());
         const seconds = Math.ceil(remaining / 1000);
-        safeText(id, `남은 시간 ${seconds}초`);
-        if (remaining > 0) countdownTimer = afterDelay(() => showCountdown(id, data), remaining - (seconds - 1) * 1000);
+        safeText('picture-match-countdown', `남은 시간 ${seconds}초`);
+        if (remaining > 0) countdownTimer = afterDelay(() => showPictureCountdown(data), remaining - (seconds - 1) * 1000);
         else setInputAvailability();
     }
 
@@ -55,7 +55,6 @@ const cardGames = (() => {
     function finish() {
         cancelDelay(countdownTimer);
         countdownTimer = null;
-        safeText('fruit-bell-countdown', '');
         safeText('picture-match-countdown', '');
         setInputAvailability();
     }
@@ -101,6 +100,7 @@ const cardGames = (() => {
         $('fruit-bell-advance-mode').value = settings.fruitBellAdvanceMode;
         $('picture-match-round-count').value = settings.pictureMatchRounds;
         $('picture-match-seconds').value = settings.pictureMatchSeconds;
+        $('picture-match-advance-mode').value = settings.pictureMatchAdvanceMode;
         if (!fruitState) showFruitSeats(Array(configuredSeats).fill(null), -1);
     }
 
@@ -144,10 +144,8 @@ const cardGames = (() => {
             const solution = names.length ? `${names.join('·')} ${names.length > 1 ? '각각 ' : ''}5개 · ` : '';
             safeText('fruit-bell-status', `${solution}정답 ${data.correctCount}명. 교사가 다음으로 넘겨요.`);
         } else if (fruitState.answer) safeText('fruit-bell-status', answerLabel(fruitState.answer));
-        else if (data.endsAt !== null) safeText('fruit-bell-status', '지금 펼쳐진 카드로 종을 칠 수 있어요.');
         else if (fruitState.tried) safeText('fruit-bell-status', '다음 카드가 펼쳐지면 다시 누를 수 있어요.');
         else safeText('fruit-bell-status', `자동 ${data.seat + 1}의 카드가 펼쳐졌어요.`);
-        showCountdown('fruit-bell-countdown', data);
         setInputAvailability();
     }
 
@@ -156,7 +154,7 @@ const cardGames = (() => {
     }
 
     function drawPictureCard(element, pictures, interactive, solutionId) {
-        const sizes = [0.98, 0.76, 1.18, 0.87, 1.07, 0.82, 1.14, 0.91];
+        const sizes = [0.68, 1.25, 0.9, 1.12, 0.76, 1.01, 0.83, 1.18];
         const shift = pictures[0].id;
         const tilt = (shift % 5 - 2) * 0.07;
         const tiles = pictures.map((picture, index) => {
@@ -193,19 +191,22 @@ const cardGames = (() => {
     function renderPictureMatch(data) {
         const own = $('picture-match-own');
         const restoreKeyboardFocus = own.contains(document.activeElement) && document.activeElement.matches(':focus-visible');
-        pictureState = data;
+        const answer = data.score === null && pictureState?.roundId === data.roundId ? pictureState.answer : data.answer;
+        const solutionId = data.solution?.id ?? answer?.pictureId;
+        pictureState = { ...data, answer };
         if (data.score !== null) pictureScore = data.score;
         picturePending = false;
-        drawPictureCard($('picture-match-target'), data.targetCard, false, data.answer?.pictureId);
-        drawPictureCard(own, data.ownCard, !isAdmin, data.answer?.pictureId);
+        drawPictureCard($('picture-match-target'), data.targetCard, false, solutionId);
+        drawPictureCard(own, data.ownCard, !isAdmin, solutionId);
         safeText('picture-match-progress', roundLabel(data));
         safeDisplay('picture-match-score-box', isAdmin ? 'none' : 'inline');
         safeText('picture-match-score', `${pictureScore}점`);
         safeText('picture-match-own-label', isAdmin ? '학생 카드' : '내 카드');
-        safeText('picture-match-status', data.answer ? answerLabel(data.answer) : '');
-        showCountdown('picture-match-countdown', data);
+        const feedback = answer ? answerLabel(answer) : '';
+        safeText('picture-match-status', [feedback, data.solution && `공통 그림은 ${data.solution.name} · 교사가 다음으로 넘겨요.`].filter(Boolean).join(' '));
+        showPictureCountdown(data);
         setInputAvailability();
-        if (restoreKeyboardFocus && acceptsAnswer(data)) own.querySelector('button')?.focus({ preventScroll: true });
+        if (restoreKeyboardFocus && acceptsAnswer(pictureState)) own.querySelector('button')?.focus({ preventScroll: true });
     }
 
     function startPictureMatch(data) {
@@ -218,7 +219,8 @@ const cardGames = (() => {
             ['fruit-bell-round-count', 'setFruitBellRounds'],
             ['fruit-bell-advance-mode', 'setFruitBellAdvanceMode'],
             ['picture-match-round-count', 'setPictureMatchRounds'],
-            ['picture-match-seconds', 'setPictureMatchSeconds']
+            ['picture-match-seconds', 'setPictureMatchSeconds'],
+            ['picture-match-advance-mode', 'setPictureMatchAdvanceMode']
         ]) {
             $(id).addEventListener('change', input => {
                 if (isAdmin && socket.connected) socket.emit(event, input.target.value);
