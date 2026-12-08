@@ -70,40 +70,13 @@ function randomAdjacentPermutation(count, cols, rows) {
 }
 
 module.exports = {
-    run: function(store, logic) {
-        store.gameMode = 'WOLF';
+    run(store) {
         store.data.wolfScores = {};
-        store.data.wolfStatus = {};
-        store.data.wolfFound = {};
         store.data.wolfRound = 0;
-        store.data.currentWolfTargets = [];
-        const sheepCount = clampInt(store.settings.wolfSheepCount, 1, 60, 8);
-        const wolfCount = clampInt(store.settings.wolfCount, 1, Math.min(10, sheepCount + 1), 1);
-        store.settings.wolfSheepCount = sheepCount;
-        store.settings.wolfCount = wolfCount;
-
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if (!p.isAdmin) {
-                p.isAlive = true;
-                store.data.wolfScores[id] = 0;
-                store.data.wolfStatus[id] = null;
-                store.data.wolfFound[id] = [];
-            }
-        });
-        store.io.emit('updateUserList', store.players);
-        this.updateRanking(store);
+        this.nextRound(store);
     },
 
-    nextRound: function(store) {
-        store.data.wolfRound++;
-        Object.keys(store.players).forEach(id => {
-            if (!store.players[id].isAdmin) {
-                store.data.wolfStatus[id] = null;
-                store.data.wolfFound[id] = [];
-            }
-        });
-
+    nextRound(store) {
         const sheepCount = clampInt(store.settings.wolfSheepCount, 1, 60, 8);
         const wolfCount = clampInt(store.settings.wolfCount, 1, Math.min(10, sheepCount + 1), 1);
         const total = sheepCount + wolfCount;
@@ -113,8 +86,6 @@ module.exports = {
             if (!targets.includes(idx)) targets.push(idx);
         }
         targets.sort((a,b) => a-b);
-        store.data.currentWolfTargets = targets;
-
         const speed = clampInt(store.settings.wolfSpeed, 1, 10, 5);
         const shuffles = clampInt(store.settings.wolfShuffles, 1, 50, 15);
         const grid = gridForCount(total);
@@ -129,21 +100,42 @@ module.exports = {
         }
         store.data.currentWolfTargets = finalTargets;
 
-        store.io.emit('wolfStartRound', {
-            round: store.data.wolfRound,
+        const rememberMs = 1200;
+        const shuffleDelayMs = rememberMs + 850;
+        const shuffleStepMs = Math.round(Math.max(180, 1050 - speed * 75) * 0.9);
+        store.openRound({
+            round: ++store.data.wolfRound,
             targets,
-            finalTargets,
-            speed,
-            shuffles,
+            rememberMs,
+            shuffleDelayMs,
+            shuffleStepMs,
             animalCount: total,
             sheepCount,
             wolfCount,
             gridCols: grid.cols,
             gridRows: grid.rows,
             shuffleSteps
-        });
+        }, shuffleDelayMs + shuffleStepMs * shuffles);
+        store.data.wolfStatus = {};
+        store.data.wolfFound = {};
+        for (const player of store.participants()) {
+            store.data.wolfScores[player.id] ??= 0;
+            store.data.wolfStatus[player.id] = null;
+            store.data.wolfFound[player.id] = [];
+        }
+        store.io.emit('wolfStartRound', this.publicState(store));
         this.updateAdminStatus(store);
         this.updateRanking(store);
+    },
+
+    publicState(store, id) {
+        return {
+            ...store.data.round,
+            serverNow: Date.now(),
+            closed: store.data.roundClosed,
+            status: store.data.wolfStatus[id] ?? null,
+            found: store.data.wolfFound[id] || []
+        };
     },
 
     handleInput: function(store, logic, socketId, index) {
@@ -152,46 +144,44 @@ module.exports = {
         if (!p || !p.isAlive || p.connected === false || p.isAdmin || store.data.wolfStatus[socketId] !== null) return;
 
         const targets = Array.isArray(store.data.currentWolfTargets) ? store.data.currentWolfTargets : [];
-        const selected = Number.parseInt(index, 10);
-        if (!Number.isInteger(selected) || selected < 0 || selected >= (Number(store.settings.wolfSheepCount) + Number(store.settings.wolfCount))) return;
+        const round = store.data.round;
+        if (!Number.isInteger(index) || index < 0 || index >= round.animalCount) return;
 
-        store.data.wolfFound[socketId] = Array.isArray(store.data.wolfFound[socketId]) ? store.data.wolfFound[socketId] : [];
-        if (store.data.wolfFound[socketId].includes(selected)) return;
-
-        const isWolf = targets.includes(selected);
-        if (!isWolf) {
-            store.data.wolfStatus[socketId] = 'wrong';
-            store.io.to(socketId).emit('wolfResult', { correct: false, complete: true, foundCount: store.data.wolfFound[socketId].length, wolfCount: targets.length, targets });
-        } else {
-            store.data.wolfFound[socketId].push(selected);
-            const foundCount = store.data.wolfFound[socketId].length;
-            const complete = foundCount >= targets.length;
-            if (complete) {
-                store.data.wolfScores[socketId]++;
-                store.data.wolfStatus[socketId] = 'correct';
-            }
-            store.io.to(socketId).emit('wolfResult', { correct: true, complete, foundCount, wolfCount: targets.length, targets });
+        const found = store.data.wolfFound[socketId];
+        const correct = targets.includes(index);
+        if (correct && !found.includes(index)) found.push(index);
+        const complete = !correct || found.length === targets.length;
+        if (complete) {
+            store.data.wolfStatus[socketId] = correct ? 'correct' : 'wrong';
+            if (correct) store.data.wolfScores[socketId]++;
         }
+        store.io.to(socketId).emit('wolfResult', { roundId: round.roundId, correct, complete, found, wolfCount: targets.length });
 
         this.updateAdminStatus(store);
         this.updateRanking(store);
-
-        const alive = Object.values(store.players).filter(pl => !pl.isAdmin && pl.isAlive && pl.connected !== false);
-        if (alive.length > 0 && alive.every(pl => store.data.wolfStatus[pl.id] !== null)) {
-            store.io.emit('wolfRoundComplete');
-        }
+        this.checkFinish(store);
     },
 
-    forceRoundEnd: function(store) {
-        const alive = Object.values(store.players).filter(pl => !pl.isAdmin && pl.isAlive && pl.connected !== false);
-        alive.forEach(p => {
-            if (store.data.wolfStatus[p.id] === null) store.data.wolfStatus[p.id] = 'wrong';
-        });
+    checkFinish(store) {
+        if (store.participants().every(player => store.data.wolfStatus[player.id] != null)) this.closeRound(store);
+    },
+
+    closeRound(store) {
+        if (store.closeRound()) store.io.emit('wolfRoundComplete', { roundId: store.data.round.roundId });
+    },
+
+    forceRoundEnd(store) {
+        if (store.data.roundClosed) return;
+        for (const player of store.participants()) {
+            if (store.data.wolfStatus[player.id] === null) store.data.wolfStatus[player.id] = 'wrong';
+        }
+        this.closeRound(store);
         this.updateAdminStatus(store);
         this.updateRanking(store);
     },
 
     updateAdminStatus: function(store) {
+        if (!store.adminId) return;
         const correct = [], wrong = [], yet = [];
         Object.keys(store.players).forEach(id => {
             const p = store.players[id];
@@ -199,12 +189,9 @@ module.exports = {
             const stat = store.data.wolfStatus?.[id];
             if (stat === 'correct') correct.push(`${p.name} (${store.data.wolfScores[id] || 0}점)`);
             else if (stat === 'wrong') wrong.push(`${p.name} (${store.data.wolfScores[id] || 0}점)`);
-            else if (p.connected !== false) yet.push(p.name);
+            else if (p.isAlive) yet.push(p.connected === false ? `${p.name} (재접속 대기)` : p.name);
         });
-        store.io.emit('statusBoardUpdate', {
-            correct, wrong, yet,
-            message: `🐺 ${store.data.wolfRound}라운드 · 늑대 ${store.settings.wolfCount}마리 · 양 ${store.settings.wolfSheepCount}마리`
-        });
+        store.io.to(store.adminId).emit('statusBoardUpdate', { correct, wrong, yet });
     },
 
     updateRanking: function(store) {

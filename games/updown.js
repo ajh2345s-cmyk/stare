@@ -1,114 +1,85 @@
-// games/updown.js
 const { competitionRanks, rankLines } = require('../rankUtils');
+
 module.exports = {
-    run: function(store, logic) {
-        store.gameMode = 'UPDOWN';
-        store.data.updownScores = {}; 
-        
-        // 업다운 게임은 기본적으로 자동 모드로 설정
-        store.isAutoMode = true;
-        store.io.emit('autoModeStatus', true);
+    run(store) {
+        const max = Number(store.settings.updownMax) || 100;
+        store.data.updownMax = max;
+        store.data.updownTarget = Math.floor(Math.random() * max) + 1;
+        store.data.updownScores = {};
+        store.data.updownHistory = {};
 
-        const max = parseInt(store.settings.updownMax) || 100;
-        store.data.updownTarget = Math.floor(Math.random() * max) + 1; 
-        
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if (!p.isAdmin) {
-                p.isAlive = true;
-                p.x = 50; p.y = 50;
-                p.updownFinished = false; 
-                p.updownAttempts = 0;     
-                store.data.updownScores[id] = 0;
-            }
-        });
-
-        store.io.emit('updownStart', { max: max });
-        
-        // [중요] 관리자에게만 정답 전송
-        if(store.adminId) {
-            store.io.to(store.adminId).emit('updownAnswer', store.data.updownTarget);
+        for (const player of store.participants()) {
+            player.updownFinished = false;
+            player.updownAttempts = 0;
+            store.data.updownScores[player.id] = 0;
+            store.data.updownHistory[player.id] = [];
         }
-
-        store.io.emit('updateUserList', store.players);
+        store.io.emit('updownStart', { max });
+        if (store.adminId) store.io.to(store.adminId).emit('updownAnswer', store.data.updownTarget);
         this.updateRanking(store);
     },
 
-    handleInput: function(store, logic, socketId, number) {
-        if (store.gameState !== 'PLAYING' || store.gameMode !== 'UPDOWN') return;
-        const p = store.players[socketId];
-        if (!p || !p.isAlive || p.connected === false || p.isAdmin || p.updownFinished) return;
+    publicState(store, id) {
+        const player = store.players[id];
+        return {
+            max: store.data.updownMax,
+            history: store.data.updownHistory[id] || [],
+            finished: !!player.updownFinished,
+            answer: player.isAdmin ? store.data.updownTarget : null
+        };
+    },
 
-        const target = store.data.updownTarget;
-        const guess = Number.parseInt(number, 10);
-        if (!Number.isInteger(guess) || guess < 1 || guess > Number(store.settings.updownMax)) return;
-        
-        p.updownAttempts++;
-        store.data.updownScores[socketId] = p.updownAttempts;
+    handleInput(store, logic, id, value) {
+        if (store.gameMode !== 'UPDOWN' || !store.canPlay(id)) return;
+        const player = store.players[id];
+        if (player.updownFinished) return;
 
-        let result = '';
-        if (guess < target) result = 'UP';
-        else if (guess > target) result = 'DOWN';
-        else result = 'CORRECT';
-
-        if (result === 'CORRECT') {
-            p.updownFinished = true;
-            // 정답자 알림은 채팅창이 너무 도배될 수 있으므로 선택사항. 여기선 뺌.
+        const guess = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN;
+        if (!Number.isInteger(guess) || guess < 1 || guess > store.data.updownMax) {
+            store.io.to(id).emit('updownInvalid', store.data.updownMax);
+            return;
         }
 
-        store.io.to(socketId).emit('updownResult', { 
-            guess: guess, 
-            result: result 
-        });
+        const target = store.data.updownTarget;
+        const result = guess === target ? 'CORRECT' : (guess < target ? 'UP' : 'DOWN');
+        player.updownAttempts++;
+        player.updownFinished = result === 'CORRECT';
+        store.data.updownScores[id] = player.updownAttempts;
+        const entry = { guess, result };
+        store.data.updownHistory[id].push(entry);
 
+        store.io.to(id).emit('updownResult', entry);
         this.updateRanking(store);
         this.checkFinish(store, logic);
     },
 
-    checkFinish: function(store, logic) {
-        const alive = Object.values(store.players).filter(p => !p.isAdmin && p.isAlive && p.connected !== false);
-        const finished = alive.filter(p => p.updownFinished);
-
-        // 살아있는 전원이 정답을 맞추면 종료
-        if (alive.length > 0 && alive.length === finished.length) {
-            this.updateRanking(store);
-            
-            // 시도 횟수 적은 순 1등 찾기
-            let sorted = Object.entries(store.data.updownScores)
-                .filter(([id]) => store.players[id] && store.players[id].updownFinished)
-                .sort((a, b) => a[1] - b[1]);
-            const ranked = competitionRanks(sorted.map(([id, attempts]) => ({ id, name: store.players[id].name, attempts })), e => e.attempts);
-
-            let winners = [];
-            if (sorted.length > 0) {
-                winners = ranked.filter(r => r.rank === 1).map(r => r.name);
-            }
-            
-            // [수정됨] 10등 제한 없앰 (모든 학생 표시)
-            let rankMsg = rankLines(ranked, e => `${e.attempts}회`);
-
-            logic.endGame("업다운 게임 종료", winners, rankMsg);
-        }
+    checkFinish(store, logic) {
+        if (store.participants().every(player => player.updownFinished)) this.endGame(store, logic);
     },
 
-    updateRanking: function(store) {
-        let entries = Object.entries(store.data.updownScores).filter(([id, s]) => store.players[id]);
-        
-        entries.sort((a, b) => {
-            const pA = store.players[a[0]];
-            const pB = store.players[b[0]];
-            if (pA.updownFinished && pB.updownFinished) return a[1] - b[1];
-            if (pA.updownFinished) return -1;
-            if (pB.updownFinished) return 1;
-            return a[1] - b[1];
-        });
+    endGame(store, logic) {
+        const students = store.students().filter(player => player.hasPlayed);
+        const solved = students.filter(player => player.updownFinished).sort((a, b) => a.updownAttempts - b.updownAttempts);
+        const ranked = competitionRanks(solved, player => player.updownAttempts);
+        const winners = ranked.filter(player => player.rank === 1).map(player => player.name);
+        const unfinished = students.filter(player => !player.updownFinished).map(player => player.name);
+        const ranking = rankLines(ranked, player => `${player.updownAttempts}회`);
+        const message = [ranking || '정답자 없음', unfinished.length ? `미완료: ${unfinished.join(', ')}` : ''].filter(Boolean).join('<br>');
+        logic.endGame('업다운 게임 종료', winners, message);
+    },
 
-        const ranked = competitionRanks(entries.map(([id, attempts]) => ({ id, attempts, player: store.players[id] })), e => `${e.player.updownFinished ? 'F' : 'P'}:${e.attempts}`);
-        const rows = ranked.map(entry => {
-            const p = entry.player;
-            const status = p.updownFinished ? "✅" : "도전중";
-            return { rank: entry.rank, name: p.name, value: `${entry.attempts}회`, status, tone: p.updownFinished ? 'success' : 'progress' };
-        });
+    updateRanking(store) {
+        const entries = store.students().filter(player => player.hasPlayed).sort((a, b) =>
+            Number(b.updownFinished) - Number(a.updownFinished) || a.updownAttempts - b.updownAttempts
+        );
+        const ranked = competitionRanks(entries, player => `${player.updownFinished}:${player.updownAttempts}`);
+        const rows = ranked.map(player => ({
+            rank: player.rank,
+            name: player.name,
+            value: `${player.updownAttempts}회`,
+            status: player.updownFinished ? '✅' : (player.isAlive ? '도전중' : '미완료'),
+            tone: player.updownFinished ? 'success' : 'progress'
+        }));
         store.io.emit('liveRankUpdate', { rows });
     }
 };

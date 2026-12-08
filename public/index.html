@@ -5,10 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>수학 놀이 도구</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="card-games.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head>
 <body>
     <div id="countdown-modal" style="display:none;"></div>
+    <div id="connection-status" role="status">연결을 복구하는 중이에요.</div>
     
     <div id="login-screen" style="position:fixed;top:0;left:0;width:100%;height:100%;background:#000;z-index:9999;display:flex;justify-content:center;align-items:center;">
         <div style="background:#fff;padding:30px;border-radius:20px;color:#000;text-align:center;width:280px; max-width:90%;">
@@ -76,6 +78,7 @@
 
     <div id="game-area">
         <div id="game-title-badge">대기실</div>
+        <div id="game-waiting" role="status"></div>
         
         <div id="lobby-view" style="display:none; flex-direction:column; align-items:center; width:100%;">
             <div id="lobby-grid"></div>
@@ -84,7 +87,8 @@
 
         <div id="updown-game-area">
             <div id="updown-left-col">
-                <div id="updown-feedback">START</div>
+                <div id="updown-range">1~100 사이의 수를 맞혀 보세요.</div>
+                <div id="updown-feedback" aria-live="polite">시작 대기</div>
                 <div id="updown-display">0</div> 
                 <div id="updown-keypad">
                     <button class="mem-key" onclick="udIn(1)">1</button><button class="mem-key" onclick="udIn(2)">2</button><button class="mem-key" onclick="udIn(3)">3</button>
@@ -119,6 +123,7 @@
                         <div class="bond-circle bottom" id="bond-right"></div>
                     </div>
                 </div>
+                <div id="bond-solution" role="status"></div>
             </div>
             <div id="bond-input-area">
                  <div id="bond-display"></div>
@@ -137,26 +142,70 @@
         </div>
 
         <div id="missing-game-area" style="display:none; flex-direction:column; align-items:center; width:100%; height:100%;">
-            <div id="missing-stage-view" style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%;">
+            <div id="missing-stage-view">
                 <div id="missing-msg" class="big-msg">선생님이 게임을 시작할 때까지 기다리세요!</div>
                 <div id="missing-emoji-display">🕵️‍♂️</div>
             </div>
-            <div id="missing-quiz-view" style="display:none; flex-direction:column; align-items:center; justify-content:center; height:100%; width:100%;">
-                <div id="missing-quiz-msg" class="big-msg">아까 나오지 않은 것은 몇 번일까요?</div>
-                <div id="missing-options" class="options-group"></div>
+            <div id="missing-quiz-view">
+                <div id="missing-quiz-msg" class="big-msg" aria-live="polite">아까 나오지 않은 것은 몇 번일까요?</div>
+                <div id="missing-options" class="options-group" aria-label="선택지"></div>
             </div>
         </div>
 
-        <div id="sudoku-game-area" style="display:none; flex-direction:column; align-items:center; width:100%;">
+        <div id="sudoku-game-area" style="display:none;">
             <div id="sudoku-info" class="big-msg">선생님이 게임을 시작할 때까지 기다리세요!</div>
-            <div id="sudoku-grid" aria-label="스도쿠 판"></div>
-            <div id="sudoku-keypad"></div>
-            <div class="sudoku-actions">
-                <button id="sudoku-erase-btn" class="sudoku-action-btn" onclick="sudokuSetValue(0)">지우기</button>
-                <button id="sudoku-submit-btn" class="sudoku-action-btn submit" onclick="sudokuSubmit()">정답 제출</button>
+            <div id="sudoku-layout">
+                <div id="sudoku-grid" aria-label="스도쿠 판"></div>
+                <div id="sudoku-controls">
+                    <div id="sudoku-keypad" aria-label="스도쿠 숫자 키패드"></div>
+                    <div class="sudoku-actions">
+                        <button id="sudoku-erase-btn" class="sudoku-action-btn" onclick="sudokuSetValue(0)">지우기</button>
+                        <button id="sudoku-submit-btn" class="sudoku-action-btn submit" onclick="sudokuSubmit()">정답 제출</button>
+                    </div>
+                    <div id="sudoku-feedback" aria-live="polite"></div>
+                </div>
             </div>
-            <div id="sudoku-feedback"></div>
         </div>
+
+        <section id="fruit-bell-game-area" class="classroom-card-game" aria-label="과일 다섯">
+            <div class="card-game-guide">
+                <p>펼쳐진 카드에서 같은 과일이 정확히 5개 모이면 종을 누르세요.</p>
+                <div class="card-game-stats">
+                    <span id="fruit-bell-progress"></span>
+                    <span id="fruit-bell-score-box">내 점수 <strong id="fruit-bell-score">0점</strong></span>
+                    <span id="fruit-bell-countdown" class="card-round-countdown"></span>
+                </div>
+            </div>
+            <div id="fruit-bell-table" class="fruit-bell-table" data-seats="3">
+                <div id="fruit-bell-seats"></div>
+                <button id="fruit-bell-ring" class="fruit-bell-ring" type="button" disabled>
+                    <span aria-hidden="true">🔔</span>종 치기
+                </button>
+            </div>
+            <p id="fruit-bell-status" class="card-game-status" role="status"></p>
+        </section>
+
+        <section id="picture-match-game-area" class="classroom-card-game" aria-label="같은 그림 찾기">
+            <div class="card-game-guide">
+                <p>두 카드에 공통으로 있는 그림을 아래 카드에서 누르세요.</p>
+                <div class="card-game-stats">
+                    <span id="picture-match-progress"></span>
+                    <span id="picture-match-score-box">내 점수 <strong id="picture-match-score">0점</strong></span>
+                    <span id="picture-match-countdown" class="card-round-countdown"></span>
+                </div>
+            </div>
+            <div class="picture-match-deck">
+                <section class="picture-match-card target-card" aria-labelledby="picture-match-target-label">
+                    <h3 id="picture-match-target-label">찾아야 할 카드</h3>
+                    <div id="picture-match-target" class="picture-match-grid"></div>
+                </section>
+                <section class="picture-match-card own-card" aria-labelledby="picture-match-own-label">
+                    <h3 id="picture-match-own-label">내 카드</h3>
+                    <div id="picture-match-own" class="picture-match-grid"></div>
+                </section>
+            </div>
+            <p id="picture-match-status" class="card-game-status" role="status"></p>
+        </section>
 
         <div id="math-stairs-game-area" style="display:none; position:absolute; inset:0; width:100%; height:100%; z-index:2200; background:#111827;">
             <iframe id="math-stairs-frame" title="수학의 계단" src="/math_stairs.html" style="display:block; width:100%; height:100%; border:0; margin:0; padding:0; background:#111827;" allow="fullscreen"></iframe>
@@ -208,6 +257,8 @@
                 <button class="admin-btn mode-select-btn" style="background:#e84393; color:#fff;" onclick="req('MEMORY_READY')">🧠 기억력 게임</button>
                 <button class="admin-btn mode-select-btn" style="background:#00b894; color:#fff;" onclick="req('MATHSTAIRS_READY')">🪜 수학의 계단</button>
                 <button class="admin-btn mode-select-btn" style="background:#6c5ce7; color:#fff;" onclick="req('SUDOKU_READY')">🧩 스도쿠</button>
+                <button class="admin-btn mode-select-btn" style="background:#ffdc7a; color:#432400;" onclick="req('FRUIT_BELL_READY')">🔔 과일 다섯</button>
+                <button class="admin-btn mode-select-btn" style="background:#2a7b73; color:#fff;" onclick="req('PICTURE_MATCH_READY')">🃏 같은 그림 찾기</button>
 
                 <div id="setting-row-updown" style="display:none;">
                     <div class="admin-setting-grid"><label>최대 숫자</label><input type="number" id="updown-max-input" value="100" min="2" max="10000" onchange="socket.emit('setUpdownMax', this.value)"></div>
@@ -253,9 +304,29 @@
                     </div>
                 </div>
 
+                <div id="setting-row-fruit-bell" style="display:none;">
+                    <div class="admin-setting-grid">
+                        <label for="fruit-bell-seat-count">자동 플레이어</label>
+                        <select id="fruit-bell-seat-count">
+                            <option value="2">2명</option>
+                            <option value="3" selected>3명</option>
+                            <option value="4">4명</option>
+                        </select>
+                        <label for="fruit-bell-round-count">라운드 수</label>
+                        <input id="fruit-bell-round-count" type="number" min="1" max="30" value="5">
+                    </div>
+                </div>
+
+                <div id="setting-row-picture-match" style="display:none;">
+                    <div class="admin-setting-grid">
+                        <label for="picture-match-round-count">라운드 수</label>
+                        <input id="picture-match-round-count" type="number" min="1" max="30" value="5">
+                    </div>
+                </div>
+
                 <button id="admin-start-btn" class="admin-btn" onclick="socket.emit('startGameSignal')" style="background:#ff4757; display:none; margin-top:10px;">게임 시작</button>
                 <button id="admin-next-btn" class="admin-btn" onclick="socket.emit('adminNextRound')" style="background:#6c5ce7; display:none; margin-top:10px;">▶ 다음 문제/라운드</button>
-                <button id="admin-force-round-end-btn" class="admin-btn" onclick="if(confirm('진행 중인 라운드를 강제로 종료하시겠습니까? (미응답자는 오답처리)')) socket.emit('adminForceRoundEnd')" style="background:#f39c12; display:none; margin-top:5px;">⏳ 라운드 강제 종료</button>
+                <button id="admin-force-round-end-btn" class="admin-btn" onclick="confirmForceRoundEnd()" style="background:#f39c12; display:none; margin-top:5px;">⏳ 라운드 강제 종료</button>
                 <button id="admin-force-end-btn" class="admin-btn" onclick="if(confirm('게임을 완전히 종료하고 결과창을 띄우시겠습니까?')) socket.emit('adminForceEnd')" style="background:#e17055; display:none; margin-top:5px;">⏹️ 게임 완전 종료</button>
                 <button id="admin-stop-btn" class="admin-btn" onclick="confirmReset()" style="background:#444; display:none; margin-top:5px;">🏠 대기실로</button>
             </div>
@@ -263,6 +334,7 @@
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
+    <script src="card-games.js"></script>
     <script src="client.js"></script>
 </body>
 </html>

@@ -124,8 +124,7 @@ function validBoard(board, puzzle, size) {
 
 module.exports = {
     CONFIGS,
-    run(store, logic) {
-        store.gameMode = 'SUDOKU';
+    run(store) {
         const type = CONFIGS[store.settings.sudokuType] ? store.settings.sudokuType : '2X2';
         const difficulty = ['EASY', 'MEDIUM', 'HARD'].includes(store.settings.sudokuDifficulty) ? store.settings.sudokuDifficulty : 'EASY';
         const config = CONFIGS[type];
@@ -136,19 +135,25 @@ module.exports = {
         store.data.sudokuStartTime = Date.now();
         store.data.sudokuScores = {};
         store.data.sudokuBoards = {};
-        Object.values(store.players).forEach(p => {
-            if (p.isAdmin) return;
-            p.isAlive = true; p.sudokuFinished = false;
+        for (const p of store.participants()) {
+            p.sudokuFinished = false;
             store.data.sudokuScores[p.id] = { filled: generated.clueCount, finished: false, time: null, mistakes: 0 };
             store.data.sudokuBoards[p.id] = generated.puzzle.map(row => row.slice());
-        });
+        }
         store.io.emit('sudokuStart', this.publicState(store));
         store.io.emit('updateUserList', store.players);
         this.updateRanking(store);
     },
     publicState(store, socketId = null) {
-        const savedBoard = socketId && store.data.sudokuBoards?.[socketId];
-        return { puzzle: store.data.sudokuPuzzle, board: savedBoard || null, config: store.data.sudokuConfig, startTime: store.data.sudokuStartTime };
+        const score = store.data.sudokuScores[socketId];
+        return {
+            puzzle: store.data.sudokuPuzzle,
+            board: store.data.sudokuBoards[socketId] || null,
+            config: store.data.sudokuConfig,
+            startTime: store.data.sudokuStartTime,
+            finished: !!score?.finished,
+            time: score?.time ?? null
+        };
     },
     handleProgress(store, logic, socketId, board, submit = false) {
         if (store.gameState !== 'PLAYING' || store.gameMode !== 'SUDOKU') return;
@@ -171,12 +176,14 @@ module.exports = {
         }
         store.data.sudokuScores[socketId] = score;
         this.updateRanking(store);
-        const active = Object.values(store.players).filter(x => !x.isAdmin && x.isAlive && x.connected !== false);
-        if (active.length && active.every(x => x.sudokuFinished)) this.endGame(store, logic);
+        this.checkFinish(store, logic);
+    },
+    checkFinish(store, logic) {
+        if (store.participants().every(player => player.sudokuFinished)) this.endGame(store, logic);
     },
     rankedEntries(store) {
         const total = store.data.sudokuConfig?.size ** 2 || 0;
-        const entries = Object.values(store.players).filter(p => !p.isAdmin && p.isAlive).map(p => {
+        const entries = store.students().filter(p => p.hasPlayed).map(p => {
             const s = store.data.sudokuScores?.[p.id] || { filled: 0, finished: false, time: null, mistakes: 0 };
             return { id: p.id, name: p.name, ...s, total };
         }).sort((a, b) => Number(b.finished) - Number(a.finished) || (a.finished ? a.time - b.time : b.filled - a.filled) || a.name.localeCompare(b.name));

@@ -4,36 +4,11 @@ module.exports = {
     gameMode: 'LOBBY',
     gameState: 'WAITING',
     adminId: null,
-    serverTick: null,
+    matchId: 0,
+    roundSequence: 0,
     timerMain: null,
     timerTask: null,
-
-    data: {
-        isLocked: false,
-        updownTarget: 50,
-        updownScores: {},
-        fiftyStartTime: 0,
-        fiftyScores: {},
-        fiftyFinishTimes: {},
-        fiftySeed: [],
-        bondScores: {},
-        bondStatus: {},
-        
-        // --- 새로 추가된 게임 데이터 ---
-        wolfScores: {},
-        wolfStatus: {},
-        wolfRound: 0,
-        currentWolfTarget: 1,
-
-        missingScores: {},
-        missingStatus: {},
-        missingRound: 0,
-
-        memoryScores: {},
-        memoryStatus: {},
-        memoryRound: 0,
-        sudokuScores: {}
-    },
+    data: { isLocked: false, isStudentRankVisible: true },
 
     settings: {
         updownMax: 100,
@@ -42,8 +17,6 @@ module.exports = {
         bondDisplay: 'NUM',
         fiftyMode: 'NORMAL',
         fiftyTargetId: null,
-        
-        // --- 새로 추가된 게임 설정 ---
         wolfSpeed: 5,
         wolfShuffles: 15,
         wolfSheepCount: 8,
@@ -52,14 +25,66 @@ module.exports = {
         missingSpeed: 10,
         missingCount: 5,
         missingOptionCount: 4,
+        memoryCount: 4,
         mathStairsMode: 'MATH',
         sudokuType: '2X2',
-        sudokuDifficulty: 'EASY'
+        sudokuDifficulty: 'EASY',
+        fruitBellSeats: 3,
+        fruitBellRounds: 5,
+        pictureMatchRounds: 5
+    },
+
+    students() {
+        return Object.values(this.players).filter(player => !player.isAdmin && !player.isBot);
+    },
+
+    participants() {
+        return this.students().filter(player => player.isAlive);
+    },
+
+    enrollConnectedStudents() {
+        for (const player of this.students()) {
+            player.isAlive = player.connected !== false;
+            if (player.isAlive) player.hasPlayed = true;
+        }
+    },
+
+    openRound(view, previewMs = 0, durationMs = null) {
+        this.enrollConnectedStudents();
+        const startedAt = Date.now();
+        this.data.round = {
+            ...view,
+            roundId: ++this.roundSequence,
+            startedAt,
+            readyAt: startedAt + previewMs,
+            endsAt: durationMs === null ? null : startedAt + durationMs
+        };
+        this.data.roundClosed = false;
+        this.io.emit('updateUserList', this.players);
+        return this.data.round;
+    },
+
+    closeRound() {
+        if (!this.data.round || this.data.roundClosed) return false;
+        this.data.roundClosed = true;
+        return true;
+    },
+
+    canPlay(id) {
+        const player = this.players[id];
+        return this.gameState === 'PLAYING' && player?.isAlive && !player.isAdmin && player.connected !== false;
+    },
+
+    canAnswerRound(roundId) {
+        const round = this.data.round;
+        const now = Date.now();
+        return round && round.roundId === roundId && !this.data.roundClosed && now >= round.readyAt &&
+            (round.endsAt === null || now < round.endsAt);
     },
 
     clearAllTimers() {
-        if (this.timerMain) clearInterval(this.timerMain);
-        if (this.timerTask) clearTimeout(this.timerTask);
+        clearInterval(this.timerMain);
+        clearTimeout(this.timerTask);
         this.timerMain = null;
         this.timerTask = null;
     }

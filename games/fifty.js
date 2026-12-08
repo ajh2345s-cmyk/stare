@@ -1,7 +1,6 @@
 const { competitionRanks, rankLines } = require('../rankUtils');
 module.exports = {
-    run: function(store, logic) {
-        store.gameMode = 'FIFTY';
+    run: function(store) {
         store.data.fiftyScores = {}; 
         store.data.fiftyFinishTimes = {}; 
         store.data.fiftyStartTime = Date.now();
@@ -14,24 +13,28 @@ module.exports = {
         }
         store.data.fiftySeed = seed;
 
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if (!p.isAdmin) {
-                p.isAlive = true; p.fiftyTarget = 1; p.fiftyFinished = false;
-                store.data.fiftyScores[id] = 1; 
-            }
-        });
+        for (const player of store.participants()) {
+            player.fiftyTarget = 1;
+            player.fiftyFinished = false;
+            store.data.fiftyScores[player.id] = 1;
+        }
 
-        store.io.emit('fiftyStart', { seed: seed, startTime: store.data.fiftyStartTime });
-        store.io.emit('updateUserList', store.players);
+        store.io.emit('fiftyStart', this.publicState(store));
+        this.updateRanking(store);
+    },
 
-        store.timerMain = setInterval(() => {
-            if (store.gameState !== 'PLAYING') { clearInterval(store.timerMain); return; }
-            this.updateRanking(store);
-            const alive = Object.values(store.players).filter(p => !p.isAdmin && p.isAlive && p.connected !== false);
-            const finished = alive.filter(p => p.fiftyFinished);
-            if (alive.length > 0 && alive.length === finished.length) this.endGame(store, logic);
-        }, 1000);
+    publicState(store, id) {
+        return {
+            seed: store.data.fiftySeed,
+            startTime: store.data.fiftyStartTime,
+            serverNow: Date.now(),
+            target: store.players[id]?.fiftyTarget || 1,
+            finishTime: store.data.fiftyFinishTimes[id] ?? null
+        };
+    },
+
+    checkFinish(store, logic) {
+        if (store.participants().every(player => player.fiftyFinished)) this.endGame(store, logic);
     },
 
     handleInput: function(store, logic, socketId, num) {
@@ -52,12 +55,13 @@ module.exports = {
                 store.io.to(socketId).emit('fiftyFinish', timeTaken); 
             }
             this.updateRanking(store);
+            if (p.fiftyFinished) this.checkFinish(store, logic);
         }
     },
 
     updateRanking: function(store) {
         let entries = Object.keys(store.players)
-            .filter(id => !store.players[id].isAdmin && store.players[id].isAlive)
+            .filter(id => store.players[id].hasPlayed)
             .map(id => {
                 const p = store.players[id];
                 return { id: id, name: p.name, finished: p.fiftyFinished, score: p.fiftyTarget, time: store.data.fiftyFinishTimes[id] || 999999 };
@@ -82,7 +86,7 @@ module.exports = {
     endGame: function(store, logic) {
         store.clearAllTimers();
         let entries = Object.keys(store.players)
-            .filter(id => !store.players[id].isAdmin && store.players[id].isAlive)
+            .filter(id => store.players[id].hasPlayed)
             .map(id => ({ id: id, name: store.players[id].name, time: parseFloat(store.data.fiftyFinishTimes[id] || 999999) }))
             .filter(e => store.players[e.id].fiftyFinished)
             .sort((a, b) => a.time - b.time);

@@ -1,136 +1,161 @@
 const crypto = require('crypto');
 const { competitionRanks, rankLines } = require('../rankUtils');
+
+const CHARACTERS = ['circle', 'square', 'triangle', 'star'];
+
+function stairDuration(floor) {
+    if (floor >= 250) return 500;
+    if (floor >= 200) return 1000;
+    if (floor >= 150) return 2000;
+    if (floor >= 100) return 3000;
+    if (floor >= 50) return 4000;
+    return 5000;
+}
+
+function timeLeft(progress) {
+    return Math.max(0, progress.remainingMs - (progress.timerAt === null ? 0 : Date.now() - progress.timerAt));
+}
+
 module.exports = {
-    run: function(store, logic) {
-        store.gameMode = 'MATHSTAIRS';
-        store._logic = logic;
+    run(store) {
         store.data.mathStairsScores = {};
-        store.data.mathStairsSeed = crypto.randomBytes(4).readUInt32LE(0) >>> 0;
+        store.data.mathStairsSeed = crypto.randomBytes(4).readUInt32LE(0) || 1;
         store.data.mathStairsProblems = this.generateProblems(store.data.mathStairsSeed);
-        store.data.mathStairsStarted = true;
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if (!p.isAdmin) {
-                p.isAlive = true;
-                store.data.mathStairsScores[id] = { floor: 1, score: 0, state: 'playing', character: 'circle', colorIndex: 0, x: 0, y: 0, facing: 1 };
-            }
-        });
-        store.io.emit('mathStairsStart', {
-            timestamp: Date.now(),
+        store.data.mathStairsMode = store.settings.mathStairsMode;
+        const startedAt = Date.now();
+
+        for (const player of store.participants()) {
+            store.data.mathStairsScores[player.id] = {
+                floor: 1, score: 0, state: 'playing', phase: 'climb',
+                character: player.mathStairsProfile?.character || 'circle',
+                colorIndex: player.mathStairsProfile?.colorIndex || 0,
+                x: 0, y: 0, facing: 1, remainingMs: stairDuration(1), timerAt: startedAt
+            };
+        }
+        store.io.emit('mathStairsStart', this.publicState(store));
+        this.updateRanking(store);
+    },
+
+    publicState(store, id) {
+        const progress = store.data.mathStairsScores[id];
+        return {
             mapSeed: store.data.mathStairsSeed,
             mathProblems: store.data.mathStairsProblems,
-            mathMode: store.settings.mathStairsMode === 'NORMAL' ? 'NORMAL' : 'MATH'
-        });
-        this.updateRanking(store);
-    },
-    reset: function(store) {
-        store.data.mathStairsScores = {};
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if (!p.isAdmin) {
-                p.isAlive = true;
-                store.data.mathStairsScores[id] = { floor: 1, score: 0, state: 'ready', character: 'circle', colorIndex: 0, x: 0, y: 0, facing: 1 };
-            }
-        });
-    },
-    handleProgress: function(store, socketId, data) {
-        if (store.gameState !== 'PLAYING' || store.gameMode !== 'MATHSTAIRS') return;
-        if (store.data && store.data.mathStairsStarted !== true) return;
-        const p = store.players[socketId];
-        if (!p || p.isAdmin || p.connected === false || !p.isAlive) return;
-        store.data.mathStairsScores = store.data.mathStairsScores || {};
-        const prev = store.data.mathStairsScores[socketId] || { floor: 1, score: 0, state: 'ready' };
-        const floor = Math.floor(Number(data && data.floor));
-        const score = Math.floor(Number(data && data.score));
-        if (!Number.isFinite(floor) || !Number.isFinite(score)) return;
-        const prevFloor = Math.max(1, Number(prev.floor) || 1);
-        const prevScore = Math.max(0, Number(prev.score) || 0);
-        const isNormalStep = floor === prevFloor + 1 && score === prevScore + 1;
-        const isPenalty = data?.state === 'penalty' && floor === Math.max(1, prevFloor - 15) && score === Math.max(0, floor - 1);
-        const isInitial = prev.state === 'ready' && floor === 1 && score === 0;
-        if (!isNormalStep && !isPenalty && !isInitial) return;
-        const nextFloor = Math.min(10000, floor);
-        const nextScore = Math.min(9999, score);
-        store.data.mathStairsScores[socketId] = {
-            floor: nextFloor,
-            score: nextScore,
-            state: 'playing',
-            character: (data && ['circle','square','triangle'].includes(data.character)) ? data.character : (prev.character || 'circle'),
-            colorIndex: Number.isInteger(Number(data && data.colorIndex)) ? Math.max(0, Math.min(5, Number(data.colorIndex))) : (Number.isInteger(prev.colorIndex) ? prev.colorIndex : 0),
-            x: Number.isFinite(Number(data && data.x)) ? Number(data.x) : (Number(prev.x) || 0),
-            y: Number.isFinite(Number(data && data.y)) ? Number(data.y) : (Number(prev.y) || 0),
-            facing: Number(data && data.facing) < 0 ? -1 : 1
+            mathMode: store.data.mathStairsMode,
+            progress: progress ? { ...progress, remainingMs: timeLeft(progress) } : null
         };
-        this.updateRanking(store);
     },
-    handleProfile: function(store, socketId, data) {
-        if ((store.gameState !== 'PLAYING' && store.gameState !== 'WAITING') || !String(store.gameMode).includes('MATHSTAIRS')) return;
-        const p = store.players[socketId];
-        if (!p || p.isAdmin || p.connected === false) return;
-        store.data.mathStairsScores = store.data.mathStairsScores || {};
-        const prev = store.data.mathStairsScores[socketId] || { floor: 1, score: 0, state: 'ready' };
-        const character = ['circle','square','triangle'].includes(data && data.character) ? data.character : (prev.character || 'circle');
-        const colorIndex = Number.isInteger(Number(data && data.colorIndex)) ? Math.max(0, Math.min(5, Number(data.colorIndex))) : (Number.isInteger(prev.colorIndex) ? prev.colorIndex : 0);
-        store.data.mathStairsScores[socketId] = { ...prev, character, colorIndex };
-        this.updateRanking(store);
-    },
-    handleGameOver: function(store, socketId, data, logic) {
-        if (store.gameState !== 'PLAYING' || store.gameMode !== 'MATHSTAIRS') return;
-        const p = store.players[socketId];
-        if (!p || p.isAdmin || p.connected === false || !p.isAlive) return;
-        store.data.mathStairsScores = store.data.mathStairsScores || {};
-        const prev = store.data.mathStairsScores[socketId] || { floor: 1, score: 0, state: 'ready' };
-        const requestedFloor = Math.floor(Number(data && data.floor));
-        const requestedScore = Math.floor(Number(data && data.score));
-        const floor = requestedFloor === Number(prev.floor) ? requestedFloor : Number(prev.floor) || 1;
-        const score = requestedScore === Number(prev.score) ? requestedScore : Number(prev.score) || 0;
-        store.data.mathStairsScores[socketId] = {
+
+    handleProgress(store, id, data) {
+        if (store.gameMode !== 'MATHSTAIRS' || !store.canPlay(id)) return;
+        const prev = store.data.mathStairsScores[id];
+        if (!prev || prev.state === 'gameover') return;
+        const { floor, score, state } = data || {};
+        const sameStep = floor === prev.floor && score === prev.score;
+        const now = Date.now();
+
+        if (sameStep && state === 'pause' && prev.phase === 'climb') {
+            prev.remainingMs = timeLeft(prev);
+            prev.timerAt = null;
+            prev.phase = 'paused';
+            return;
+        }
+        if (sameStep && state === 'resume' && prev.phase === 'paused') {
+            prev.timerAt = now;
+            prev.phase = 'climb';
+            return;
+        }
+        if (sameStep && state === 'checkpointSolved' && prev.phase === 'question') {
+            prev.remainingMs = stairDuration(floor) + 420;
+            prev.timerAt = now;
+            prev.phase = 'climb';
+            return;
+        }
+
+        const step = state === 'playing' && prev.phase === 'climb' &&
+            floor === prev.floor + 1 && score === prev.score + 1 && floor <= 10000;
+        const penalty = state === 'penalty' && prev.phase === 'question' &&
+            floor === Math.max(1, prev.floor - 15) && score === floor - 1;
+        if (!step && !penalty) return;
+
+        const question = step && store.data.mathStairsMode === 'MATH' && floor % 25 === 0;
+        store.data.mathStairsScores[id] = {
             ...prev,
-            floor,
-            score,
-            state: 'gameover'
+            floor, score,
+            phase: question ? 'question' : 'climb',
+            remainingMs: question ? 10120 : stairDuration(floor) + (penalty ? 520 : 0),
+            timerAt: now,
+            x: Number.isFinite(data.x) ? data.x : prev.x,
+            y: Number.isFinite(data.y) ? data.y : prev.y,
+            facing: data.facing < 0 ? -1 : 1
         };
         this.updateRanking(store);
+    },
 
-        // 모든 학생의 플레이가 끝나면 교사의 추가 조작 없이 기존 결과 화면을 자동으로 띄운다.
-        const students = this.listActiveStudentIds(store);
-        const scores = store.data.mathStairsScores;
-        const allFinished = students.length > 0 && students.every(id => scores[id] && scores[id].state === 'gameover');
-        if (allFinished && store.gameState === 'PLAYING') {
-            if (logic && typeof logic.endGame === 'function') this.endGame(store, logic);
-
+    handleProfile(store, id, data) {
+        if (!store.gameMode.startsWith('MATHSTAIRS')) return;
+        const player = store.players[id];
+        if (!player || player.isAdmin || player.connected === false) return;
+        const profile = {
+            character: CHARACTERS.includes(data?.character) ? data.character : 'circle',
+            colorIndex: Number.isInteger(data?.colorIndex) ? Math.max(0, Math.min(5, data.colorIndex)) : 0
+        };
+        player.mathStairsProfile = profile;
+        const progress = store.data.mathStairsScores?.[id];
+        if (progress) {
+            Object.assign(progress, profile);
+            if (store.gameState === 'PLAYING') this.updateRanking(store);
         }
     },
 
-    handleDisconnect: function(store, socketId) {
-        const scores = store.data.mathStairsScores || {};
-        if (!scores[socketId]) return;
-        delete scores[socketId];
+    handleGameOver(store, id, data, logic) {
+        if (store.gameMode !== 'MATHSTAIRS' || !store.canPlay(id)) return;
+        const progress = store.data.mathStairsScores[id];
+        if (!progress || progress.state === 'gameover') return;
+        progress.state = 'gameover';
+        progress.timerAt = null;
+        progress.remainingMs = 0;
         this.updateRanking(store);
-        const students = this.listActiveStudentIds(store);
-        if (students.length > 0 && students.every(id => scores[id] && scores[id].state === 'gameover')) {
-            this.endGame(store, store._logic || null);
+        this.checkFinish(store, logic);
+    },
+
+    handleDisconnect(store, id) {
+        const progress = store.data.mathStairsScores?.[id];
+        if (progress?.state !== 'playing' || progress.timerAt === null) return;
+        progress.remainingMs = timeLeft(progress);
+        progress.timerAt = null;
+    },
+
+    handleReconnect(store, id) {
+        const progress = store.data.mathStairsScores?.[id];
+        if (progress?.state === 'playing' && progress.phase !== 'paused' && progress.timerAt === null) {
+            progress.timerAt = Date.now();
         }
     },
-    listActiveStudentIds: function(store) {
-        return Object.keys(store.players).filter(id => !store.players[id].isAdmin && store.players[id].isAlive && store.players[id].connected !== false);
+
+    checkFinish(store, logic) {
+        if (store.participants().every(player => store.data.mathStairsScores[player.id]?.state === 'gameover')) {
+            this.endGame(store, logic);
+        }
     },
-    updateRanking: function(store) {
-        const entries = Object.keys(store.players)
-            .filter(id => !store.players[id].isAdmin)
-            .map(id => {
-                const s = (store.data.mathStairsScores || {})[id] || { floor: 1, score: 0, state: 'ready' };
-                return { id, name: store.players[id].name, floor: s.floor || 1, score: s.score || 0, state: s.state || 'ready', character: s.character || 'circle', colorIndex: Number.isInteger(s.colorIndex) ? s.colorIndex : 0, x: Number(s.x)||0, y: Number(s.y)||0, facing: Number(s.facing)<0 ? -1 : 1 };
+
+    updateRanking(store) {
+        const entries = store.students().filter(player => player.hasPlayed)
+            .map(player => {
+                const { floor, score, state, character, colorIndex, x, y, facing } = store.data.mathStairsScores[player.id];
+                return { id: player.id, name: player.name, floor, score, state, character, colorIndex, x, y, facing };
             })
-            .sort((a,b) => b.floor - a.floor || b.score - a.score || a.name.localeCompare(b.name));
-        const ranked = competitionRanks(entries, e => `${e.floor}:${e.score}`);
-        const rows = ranked.map(e => {
-            const stateText = e.state === 'gameover' ? '💥 끝' : (e.state === 'ready' ? '⏳ 대기' : '▶ 진행');
-            return { rank: e.rank, name: e.name, value: `${e.floor}층`, status: stateText, tone: e.state === 'gameover' ? 'success' : 'progress' };
-        });
+            .sort((a, b) => b.floor - a.floor || b.score - a.score || a.name.localeCompare(b.name));
+        const ranked = competitionRanks(entries, entry => `${entry.floor}:${entry.score}`);
+        const rows = ranked.map(entry => ({
+            rank: entry.rank, name: entry.name, value: `${entry.floor}층`,
+            status: entry.state === 'gameover' ? '💥 끝' : '▶ 진행',
+            tone: entry.state === 'gameover' ? 'success' : 'progress'
+        }));
         store.io.emit('liveRankUpdate', { rows });
-        store.io.emit('mathStairsPlayersUpdate', entries.map(e => ({ id:e.id, name:e.name, floor:e.floor, score:e.score, state:e.state, character:e.character || 'circle', colorIndex:Number.isInteger(e.colorIndex)?e.colorIndex:0, x:e.x, y:e.y, facing:e.facing })));
+        store.io.emit('mathStairsPlayersUpdate', entries);
     },
+
     generateProblems: function(seed) {
         // 게임 시작 때 서버에서 한 번 생성하고 모든 학생에게 같은 문제 세트를 전달한다.
         let t = (Number(seed) >>> 0) || 1;
@@ -159,7 +184,7 @@ module.exports = {
     },
     endGame: function(store, logic) {
         const entries = Object.keys(store.players)
-            .filter(id => !store.players[id].isAdmin)
+            .filter(id => store.players[id].hasPlayed)
             .map(id => {
                 const s = (store.data.mathStairsScores || {})[id] || { floor: 1, score: 0 };
                 return { name: store.players[id].name, floor: s.floor || 1, score: s.score || 0 };

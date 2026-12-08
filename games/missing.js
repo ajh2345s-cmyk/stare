@@ -9,26 +9,15 @@ const CATEGORY_DB = {
 CATEGORY_DB.all = [...CATEGORY_DB.animal, ...CATEGORY_DB.food, ...CATEGORY_DB.object, ...CATEGORY_DB.vehicle, ...CATEGORY_DB.character];
 
 module.exports = {
-    run: function(store, logic) {
-        store.gameMode = 'MISSING';
-        store.data.missingScores = {}; store.data.missingStatus = {}; store.data.missingRound = 0;
-        
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if (!p.isAdmin) {
-                p.isAlive = true; store.data.missingScores[id] = 0; store.data.missingStatus[id] = null;
-            }
-        });
-        store.io.emit('updateUserList', store.players);
-        this.updateRanking(store);
+    run(store) {
+        store.data.missingScores = {};
+        store.data.missingRound = 0;
+        this.nextRound(store);
     },
 
-    nextRound: function(store) {
-        store.data.missingRound++;
-        Object.keys(store.players).forEach(id => { if(!store.players[id].isAdmin) store.data.missingStatus[id] = null; });
-
+    nextRound(store) {
         const category = CATEGORY_DB[store.settings.missingCategory] ? store.settings.missingCategory : 'animal';
-        const speed = Math.max(1, Math.min(30, Number.parseInt(store.settings.missingSpeed, 10) || 10));
+        const speed = store.settings.missingSpeed * 100;
         const sourcePool = CATEGORY_DB[category];
         const flashCount = Math.max(2, Math.min(sourcePool.length - 1, Number.parseInt(store.settings.missingCount, 10) || 5));
         const optionCount = Math.max(2, Math.min(12, flashCount + 1, Number.parseInt(store.settings.missingOptionCount, 10) || 4));
@@ -41,47 +30,67 @@ module.exports = {
         let wrongOptions = [...shownEmojis].sort(() => Math.random() - 0.5).slice(0, optionCount - 1);
         let options = [...wrongOptions, correctAnswer].sort(() => Math.random() - 0.5);
 
-        store.io.emit('missingStartRound', { round: store.data.missingRound, shownEmojis, options, speed: speed * 100 });
+        store.openRound({ round: ++store.data.missingRound, shownEmojis, options, speed }, (shownEmojis.length + 1) * speed + 500);
+        store.data.missingStatus = {};
+        for (const player of store.participants()) {
+            store.data.missingScores[player.id] ??= 0;
+            store.data.missingStatus[player.id] = null;
+        }
+        store.io.emit('missingStartRound', this.publicState(store));
         this.updateAdminStatus(store);
         this.updateRanking(store);
+    },
+
+    publicState(store, id) {
+        return {
+            ...store.data.round,
+            serverNow: Date.now(),
+            closed: store.data.roundClosed,
+            status: store.data.missingStatus[id] ?? null,
+            target: store.data.roundClosed ? store.data.currentMissingTarget : null
+        };
     },
 
     handleInput: function(store, logic, socketId, choice) {
         if (store.gameState !== 'PLAYING' || store.gameMode !== 'MISSING') return;
         const p = store.players[socketId];
         if (!p || !p.isAlive || p.connected === false || p.isAdmin || store.data.missingStatus[socketId] !== null) return; 
-        if (typeof choice !== 'string' || !choice || choice.length > 16) return;
+        if (!store.data.round.options.includes(choice)) return;
 
         if (choice === store.data.currentMissingTarget) {
             // [NaN 방지]
             store.data.missingScores[socketId] = (store.data.missingScores[socketId] || 0) + 1; 
             store.data.missingStatus[socketId] = 'correct';
-            store.io.to(socketId).emit('missingResult', { correct: true });
+            store.io.to(socketId).emit('missingResult', { roundId: store.data.round.roundId, correct: true });
         } else {
             store.data.missingStatus[socketId] = 'wrong';
-            store.io.to(socketId).emit('missingResult', { correct: false });
+            store.io.to(socketId).emit('missingResult', { roundId: store.data.round.roundId, correct: false });
         }
 
         this.updateRanking(store); this.updateAdminStatus(store);
 
-        const alive = Object.values(store.players).filter(p => !p.isAdmin && p.isAlive && p.connected !== false);
-        const answered = alive.filter(p => store.data.missingStatus[p.id] !== null);
-        
-        if (alive.length > 0 && alive.length === answered.length) {
-            // [핵심 추가] 전원 선택 시 정답을 담아서 이벤트 전송
-            store.io.emit('missingRoundComplete', { target: store.data.currentMissingTarget });
+        this.checkFinish(store);
+    },
+
+    checkFinish(store) {
+        if (store.participants().every(player => store.data.missingStatus[player.id] != null)) this.closeRound(store);
+    },
+
+    closeRound(store) {
+        if (store.closeRound()) {
+            store.io.emit('missingRoundComplete', { roundId: store.data.round.roundId, target: store.data.currentMissingTarget });
         }
     },
 
-    forceRoundEnd: function(store, logic) {
-        Object.values(store.players).forEach(p => {
-            if (!p.isAdmin && p.isAlive && p.connected !== false && store.data.missingStatus[p.id] === null) {
+    forceRoundEnd(store) {
+        if (store.data.roundClosed) return;
+        for (const p of store.participants()) {
+            if (store.data.missingStatus[p.id] === null) {
                 store.data.missingStatus[p.id] = 'wrong';
-                store.io.to(p.id).emit('missingResult', { correct: false });
+                store.io.to(p.id).emit('missingResult', { roundId: store.data.round.roundId, correct: false });
             }
-        });
-        // [핵심 추가] 강제 종료 시에도 정답 공개
-        store.io.emit('missingRoundComplete', { target: store.data.currentMissingTarget });
+        }
+        this.closeRound(store);
         this.updateRanking(store); this.updateAdminStatus(store);
     },
 
@@ -94,7 +103,7 @@ module.exports = {
             const stat = store.data.missingStatus[id];
             if (stat === 'correct') statusList.correct.push(p.name);
             else if (stat === 'wrong') statusList.wrong.push(p.name);
-            else if (p.connected !== false) statusList.yet.push(p.name);
+            else if (p.isAlive) statusList.yet.push(p.connected === false ? `${p.name} (재접속 대기)` : p.name);
         });
         store.io.to(store.adminId).emit('statusBoardUpdate', statusList);
     },

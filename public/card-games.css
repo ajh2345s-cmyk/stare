@@ -1,0 +1,144 @@
+.classroom-card-game {
+    position: absolute;
+    z-index: 2000;
+    inset: 0;
+    display: none;
+    box-sizing: border-box;
+    flex-direction: column;
+    align-items: center;
+    justify-content: safe center;
+    gap: 14px;
+    padding: 58px 16px max(12px, env(safe-area-inset-bottom));
+    overflow-y: auto;
+    text-align: center;
+}
+
+.card-game-guide, .card-game-status { width: min(100%, 580px); flex: none; }
+.card-game-guide p { margin: 0 0 6px; font-size: clamp(15px, 2.8vw, 20px); font-weight: 750; text-wrap: balance; word-break: keep-all; }
+.card-game-stats { display: flex; justify-content: center; flex-wrap: wrap; gap: 3px 18px; font-weight: 650; }
+.card-round-countdown { min-width: 0; }
+.card-game-status { min-height: 1.5em; margin: 0; font-weight: 750; text-wrap: balance; word-break: keep-all; }
+.card-game-status:empty { visibility: hidden; }
+.card-game-stats > :empty { display: none; }
+
+#fruit-bell-game-area {
+    color: #43290e;
+    background: radial-gradient(ellipse at 50% 10%, #fff7dc, #f5ddb2);
+}
+
+.fruit-bell-table {
+    display: grid;
+    flex: none;
+    grid-template: "seat-1 bell seat-2" "seat-3 bell seat-4" / minmax(0, 1fr) minmax(76px, 0.86fr) minmax(0, 1fr);
+    align-items: center;
+    gap: clamp(8px, 2.6vw, 18px);
+    width: min(100%, 625px);
+    padding: clamp(8px, 2.5vw, 20px);
+    box-sizing: border-box;
+    border: 1px solid #deb983;
+    border-radius: 25px;
+    background: #ecca95;
+}
+
+.fruit-bell-table[data-seats="2"] { grid-template-areas: "seat-1 bell seat-2"; }
+.fruit-bell-table[data-seats="3"] { grid-template-areas: "seat-1 bell seat-2" ". seat-3 ."; }
+#fruit-bell-seats { display: contents; }
+.fruit-seat { display: flex; min-width: 0; flex-direction: column; gap: 3px; align-items: stretch; }
+.fruit-seat-label { color: #61421e; font-size: clamp(12px, 2.2vw, 16px); font-weight: 750; }
+.active-seat .fruit-seat-label { color: #8a3504; }
+
+.fruit-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    align-content: center;
+    column-gap: 3%;
+    box-sizing: border-box;
+    min-height: clamp(76px, 16vh, 126px);
+    padding: 5px 4px;
+    border: 3px solid #c99852;
+    border-radius: 14px;
+    background: #fffdf7;
+    box-shadow: 0 3px 0 #96643038;
+}
+
+.fruit-card span { flex: 0 1 29%; min-width: 0; font-size: clamp(17px, 5.2vw, 38px); line-height: 1.15; }
+.fruit-card.face-down { border: 2px dashed #926b39; background: repeating-linear-gradient(135deg, #f5ddb6 0 8px, #edd0a0 8px 16px); box-shadow: none; }
+.active-seat .fruit-card { border-color: #a74a0a; }
+.fruit-card.winning-fruit { border-color: #3f8146; background: #e9f8db; }
+
+.fruit-bell-ring {
+    grid-area: bell;
+    display: grid;
+    place-items: center;
+    width: min(100%, 130px);
+    min-height: clamp(66px, 18vw, 106px);
+    justify-self: center;
+    box-sizing: border-box;
+    padding: 6px;
+    border: 2px solid #9a4414;
+    border-radius: 18px;
+    background: linear-gradient(#ffe798, #ffc05c);
+    color: #512600;
+    box-shadow: 0 5px 0 #a85721;
+    font: 800 clamp(13px, 2.6vw, 19px)/1.2 system-ui, sans-serif;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.fruit-bell-ring span { font-size: clamp(28px, 7vw, 53px); }
+.fruit-bell-ring:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 2px 0 #a85721; }
+.fruit-bell-ring:disabled { opacity: 0.62; cursor: default; box-shadow: none; }
+
+#picture-match-game-area { color: #13473f; background: radial-gradient(ellipse at 50% 8%, #edf9f4, #cce9df); }
+.picture-match-deck { width: min(100%, 440px); flex: none; display: grid; gap: 10px; }
+
+.picture-match-card {
+    padding: 9px 12px 12px;
+    border: 2px solid #82ae9e;
+    border-radius: 17px;
+    background: #fcfffd;
+    box-shadow: 0 3px 0 #79a59a40;
+}
+
+.picture-match-card h3 { margin: 0 0 6px; font-size: clamp(14px, 2.9vw, 18px); }
+.picture-match-card:has(.picture-match-grid:empty) { display: none; }
+.picture-match-card.own-card { border-color: #328371; }
+.picture-match-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+
+.picture-tile {
+    display: grid;
+    place-items: center;
+    min-height: clamp(44px, 10dvh, 76px);
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 12px;
+    box-sizing: border-box;
+    background: #eff7f2;
+    color: #13473f;
+    font-size: clamp(26px, 6vw, 48px);
+    line-height: 1;
+}
+
+button.picture-tile { border-color: #c5e2d5; background: #e4f3ed; cursor: pointer; touch-action: manipulation; }
+button.picture-tile:disabled { cursor: default; opacity: 1; }
+button.picture-tile.picture-wrong { border-color: #b75b53; background: #fde4dd; }
+.picture-match-grid .picture-tile.picture-correct { border-color: #38884f; background: #dbf3ce; }
+.picture-tile span { transform: rotate(var(--picture-angle)) scale(var(--picture-scale)); }
+.fruit-bell-ring:focus-visible, button.picture-tile:focus-visible { outline: 3px solid #235bbb; outline-offset: 2px; }
+
+@media (max-width: 410px) {
+    .classroom-card-game { padding-inline: 10px; gap: 11px; }
+    .fruit-card { border-radius: 10px; }
+    .fruit-bell-ring { border-radius: 13px; }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+    .classroom-card-game { padding-top: 32px; gap: 7px; }
+    .card-game-guide p { font-size: 15px; }
+    .picture-match-card { padding-block: 4px 6px; }
+    .picture-match-card h3 { margin-bottom: 3px; }
+    .picture-match-grid { gap: 4px; }
+    .picture-tile { font-size: 30px; }
+}

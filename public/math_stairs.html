@@ -143,6 +143,13 @@
         <button class="secondary" id="quitBtn">메인으로</button>
       </div>
     </div>
+
+    <div class="screen hidden" id="adminScreen">
+      <div class="card">
+        <h1>수학의 계단</h1>
+        <div class="sub">학생들의 진행 기록은 순위에서 확인할 수 있어요.</div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -160,6 +167,7 @@
   const mathScreen = document.getElementById('mathScreen');
   const gameOverScreen = document.getElementById('gameOverScreen');
   const pauseScreen = document.getElementById('pauseScreen');
+  const adminScreen = document.getElementById('adminScreen');
   const charPreview = document.getElementById('charPreview');
   const charName = document.getElementById('charName');
   const colorRow = document.getElementById('colorRow');
@@ -194,7 +202,7 @@
   window.addEventListener('resize',resize); resize();
 
   let embeddedHost = false;
-  let hostIsAdmin = false;
+  let suspended = false;
   let state='TITLE';
   let paused=false;
   let floor=1;
@@ -229,8 +237,10 @@
   let mathTimeoutHandled=false;
   let visualFall=0;
   let sharedSeed=0;
+  let sharedProblems=null;
   let otherPlayers={};
   let localPlayerId=null;
+  const transitions=new Set();
 
   // Gameplay constants tuned to the original feel, with original shapes/art.
   const STAIR_W = 86;
@@ -311,31 +321,51 @@
   function notifyProfile(){
     notifyHost('profile',{character:CHARACTERS[selectedChar],colorIndex:selectedColor});
   }
-  function startGame(seed){
-    if(state==='PLAYING'&&!mathPending) return;
+  function afterTransition(callback, delay){
+    const timer=setTimeout(()=>{ transitions.delete(timer); callback(); },delay);
+    transitions.add(timer);
+  }
+  function clearTransitions(){
+    for(const timer of transitions) clearTimeout(timer);
+    transitions.clear();
+    answerInput.disabled=false;
+  }
+  function startGame(seed, progress=null){
+    clearTransitions();
     sharedSeed=(Number(seed)>>>0)||1;
-    state='PLAYING'; paused=false; floor=1; score=0; hp=100; facing=1; visualFall=0; actionLock=false; mathPending=false;
-    buildInitialStairs(); snapCameraToPlayer();
-    startScreen.classList.add('hidden'); mathScreen.classList.add('hidden'); gameOverScreen.classList.add('hidden'); pauseScreen.classList.add('hidden');
-    hud.classList.remove('hidden'); controls.classList.remove('hidden'); updateHUD(); notifyProfile();
-    notifyHost('progress',{floor,score,state:'playing',x:player.x,y:player.y,facing,character:CHARACTERS[selectedChar],colorIndex:selectedColor});
+    state='PLAYING'; suspended=false; paused=false; visualFall=0; actionLock=false; mathPending=false;
+    floor=progress?.floor||1;
+    score=progress?.score||0;
+    facing=progress?.facing||1;
+    hp=progress && progress.phase!=='question' ? Math.min(100, progress.remainingMs / (10 * stairGaugeSecondsForFloor(floor))) : 100;
+    if(progress){
+      selectedChar=Math.max(0, CHARACTERS.indexOf(progress.character));
+      selectedColor=progress.colorIndex;
+      updateCharacterPreview();
+    }
+    buildInitialStairs(); ensureStepsAhead(); syncPlayerToStep(floor-1); resize(); snapCameraToPlayer();
+    [startScreen, mathScreen, gameOverScreen, pauseScreen, adminScreen].forEach(hide);
+    show(hud); show(controls); updateHUD(); notifyProfile();
+    if(progress?.state==='gameover') gameOver(false);
+    else if(progress?.phase==='question') openMath(progress.remainingMs/1000);
+    else if(progress?.phase==='paused') { paused=true; show(pauseScreen); }
   }
   function updateHUD(){ floorText.textContent=floor; bestText.textContent=best; }
   function levelDrainPerSec(){ return 100 / stairGaugeSecondsForFloor(floor); }
   function regenPerStep(){ return 100; }
   function isCorrectDestination(next,movementDir){ const dx=next.x-player.x; return (movementDir>0&&dx>0)||(movementDir<0&&dx<0); }
   function performAction(turn){
-    if(state!=='PLAYING'||paused||mathPending||actionLock) return;
+    if(state!=='PLAYING'||suspended||paused||mathPending||actionLock) return;
     ensureStepsAhead(); const next=steps[floor]; const moveDir=turn?-facing:facing; if(turn) facing*=-1;
     actionLock=true; player.fromX=player.x; player.fromY=player.y; player.targetX=next.x; player.targetY=next.y; player.anim=0;
-    if(!isCorrectDestination(next,moveDir)){ visualFall=1; setTimeout(()=>gameOver(),260); return; }
+    if(!isCorrectDestination(next,moveDir)){ visualFall=1; afterTransition(()=>gameOver(),260); return; }
     floor++; score++; hp=100; ensureStepsAhead();
     if(floor>best){best=floor; localStorage.setItem('mathStairsBest',String(best));}
     notifyHost('progress',{floor,score,state:'playing',x:next.x,y:next.y,facing,character:CHARACTERS[selectedChar],colorIndex:selectedColor});
-    updateHUD(); setTimeout(()=>{actionLock=false;if(mathMode==='MATH' && floor%25===0)openMath();},120);
+    updateHUD(); afterTransition(()=>{actionLock=false;if(mathMode==='MATH' && floor%25===0)openMath();},120);
   }
   function randomMath(){
-    const shared = window._mathStairsProblems && window._mathStairsProblems[floor];
+    const shared = sharedProblems?.[floor];
     if(shared && typeof shared.q === 'string' && Number.isFinite(Number(shared.answer))) return { q: shared.q, a: Number(shared.answer) };
     const rng=seededRng((sharedSeed ^ Math.imul(floor+1,0x9E3779B9))>>>0);
     const plus=rng()<0.5; const pairs=[];
@@ -345,27 +375,28 @@
     return plus?{q:`${a} + ${b} = ?`,a:a+b}:{q:`${a} − ${b} = ?`,a:a-b};
   }
 
-  function openMath(){
-    mathPending=true; MATH_TIME_LIMIT=10; mathTimeLeft=MATH_TIME_LIMIT; mathTimeoutHandled=false; currentProblem=randomMath();
+  function openMath(seconds=mathTimeLimitForFloor()){
+    mathPending=true; MATH_TIME_LIMIT=mathTimeLimitForFloor(); mathTimeLeft=Math.min(seconds,MATH_TIME_LIMIT); mathTimeoutHandled=false; currentProblem=randomMath();
     document.getElementById('checkpointText').textContent=floor+'층';
     problemText.textContent=currentProblem.q;
     feedback.textContent='';
     answerInput.value='';
-    document.getElementById('mathTimerText').textContent=MATH_TIME_LIMIT.toFixed(1)+'초';
-    document.getElementById('mathTimerFill').style.width='100%';
+    document.getElementById('mathTimerText').textContent=mathTimeLeft.toFixed(1)+'초';
+    document.getElementById('mathTimerFill').style.width=(100*mathTimeLeft/MATH_TIME_LIMIT)+'%';
     document.getElementById('mathTimerFill').style.background='#facc15';
     mathScreen.classList.remove('hidden');
   }
 
-  function failMath(){
+  function failMath(message='시간 초과! 15층 내려갑니다.'){
     if(!mathPending || mathTimeoutHandled) return;
     mathTimeoutHandled=true;
-    feedback.textContent='시간 초과! 15층 내려갑니다.'; feedback.style.color='var(--danger)';
+    feedback.textContent=message; feedback.style.color='var(--danger)';
     answerInput.disabled=true;
     const target=Math.max(1,floor-15);
-    setTimeout(()=>{
-      floor=target; score=Math.max(0, target-1); hp=Math.max(hp,55);
-      notifyHost('progress', {floor, score, state:'penalty', x:player.x, y:player.y, facing, character:CHARACTERS[selectedChar], colorIndex:selectedColor});
+    const destination=steps[target-1];
+    notifyHost('progress', {floor:target, score:target-1, state:'penalty', x:destination.x, y:destination.y, facing});
+    afterTransition(()=>{
+      floor=target; score=target-1; hp=100;
       syncPlayerToStep(floor-1);
       ensureStepsAhead();
       mathPending=false; mathScreen.classList.add('hidden'); answerInput.disabled=false; actionLock=false; visualFall=0; updateHUD();
@@ -373,25 +404,17 @@
   }
 
   function submitMath(){
-    if(!mathPending || mathTimeoutHandled) return;
+    if(!mathPending || mathTimeoutHandled || suspended) return;
     const raw=answerInput.value.trim();
     if(raw==='') return;
     const n=Number(raw);
     if(n===currentProblem.a){
       mathTimeoutHandled=true;
       feedback.textContent='정답! 계속 올라갑니다.'; feedback.style.color='var(--ok)';
-      setTimeout(()=>{ mathPending=false; mathScreen.classList.add('hidden'); feedback.textContent=''; actionLock=false; },420);
+      notifyHost('progress',{floor,score,state:'checkpointSolved'});
+      afterTransition(()=>{ mathPending=false; hide(mathScreen); feedback.textContent=''; actionLock=false; },420);
     } else {
-      mathTimeoutHandled=true;
-      feedback.textContent='오답! 15층 내려갑니다.'; feedback.style.color='var(--danger)';
-      const target=Math.max(1,floor-15);
-      setTimeout(()=>{
-        floor=target; score=Math.max(0, target-1); hp=Math.max(hp,55);
-      notifyHost('progress', {floor, score, state:'penalty', x:player.x, y:player.y, facing, character:CHARACTERS[selectedChar], colorIndex:selectedColor});
-        syncPlayerToStep(floor-1);
-        ensureStepsAhead();
-        mathPending=false; mathScreen.classList.add('hidden'); actionLock=false; visualFall=0; updateHUD();
-      },520);
+      failMath('오답! 15층 내려갑니다.');
     }
   }
 
@@ -401,7 +424,7 @@
   answerInput.addEventListener('keydown',e=>{ if(e.key==='Enter') submitMath(); });
 
   function keypadPress(key){
-    if(!mathPending || mathTimeoutHandled || answerInput.disabled) return;
+    if(!mathPending || mathTimeoutHandled || suspended || answerInput.disabled) return;
     if(key==='backspace'){
       answerInput.value=answerInput.value.slice(0,-1);
       return;
@@ -423,11 +446,18 @@
     btn.addEventListener('pointerdown',press,{passive:false});
   });
   document.getElementById('pauseBtn').addEventListener('click',()=>{
-    if(state!=='PLAYING' || mathPending) return;
-    paused=true; pauseScreen.classList.remove('hidden');
+    if(state!=='PLAYING' || suspended || actionLock || mathPending) return;
+    paused=true; show(pauseScreen); notifyHost('progress',{floor,score,state:'pause'});
   });
-  document.getElementById('resumeBtn').addEventListener('click',()=>{paused=false; pauseScreen.classList.add('hidden');});
-  document.getElementById('quitBtn').addEventListener('click',()=>{paused=false; state='TITLE'; hud.classList.add('hidden'); controls.classList.add('hidden'); pauseScreen.classList.add('hidden'); startScreen.classList.remove('hidden');});
+  document.getElementById('resumeBtn').addEventListener('click',()=>{
+    if(suspended) return;
+    paused=false; hide(pauseScreen); notifyHost('progress',{floor,score,state:'resume'});
+  });
+  document.getElementById('quitBtn').addEventListener('click',()=>{
+    if(suspended) return;
+    if(embeddedHost) gameOver();
+    else { paused=false; state='TITLE'; [hud, controls, pauseScreen].forEach(hide); show(startScreen); }
+  });
 
   function bindPress(btn, fn){
     const press=(e)=>{ e.preventDefault(); fn(); };
@@ -442,13 +472,14 @@
     if(['ArrowRight','d','D','z','Z',' '].includes(e.key)) { e.preventDefault(); performAction(false); }
   });
 
-  function gameOver(){
-    notifyHost('gameOver', {floor, score});
-    state='GAMEOVER'; mathPending=false; hud.classList.add('hidden'); controls.classList.add('hidden');
+  function gameOver(report=true){
+    if(report) notifyHost('gameOver', {floor, score});
+    clearTransitions();
+    state='GAMEOVER'; mathPending=false; [hud, controls, mathScreen, pauseScreen].forEach(hide);
     document.getElementById('resultFloor').textContent=floor+'층';
     document.getElementById('resultBest').textContent=best+'층';
     document.getElementById('resultScore').textContent=score;
-    gameOverScreen.classList.remove('hidden');
+    show(gameOverScreen);
     visualFall=0;
   }
 
@@ -760,7 +791,7 @@
 
   function update(now){
     const dt=Math.min(.05,(now-last)/1000); last=now;
-    if(state==='PLAYING' && !paused){
+    if(state==='PLAYING' && !paused && !suspended){
       if(mathPending){
         mathTimeLeft=Math.max(0, mathTimeLeft-dt);
         const ratio=mathTimeLeft/MATH_TIME_LIMIT;
@@ -780,52 +811,39 @@
     render(); requestAnimationFrame(update);
   }
 
-  function setEmbeddedWaiting(){
-    if(!embeddedHost) return;
-    hud.classList.add('hidden');
-    controls.classList.add('hidden');
-    mathScreen.classList.add('hidden');
-    gameOverScreen.classList.add('hidden');
-    pauseScreen.classList.add('hidden');
-    startScreen.classList.remove('hidden');
-    const btn=document.getElementById('playBtn');
-    if(btn){ btn.disabled=true; btn.textContent='선생님이 시작할 때까지 기다리세요'; btn.style.opacity='.65'; }
-    const tip=document.querySelector('.tip');
-    if(tip) tip.innerHTML='캐릭터와 색상을 선택한 뒤 선생님이 게임을 시작하면 자동으로 시작됩니다.';
-  }
-
-  function setAdminView(){
-    if(!embeddedHost) return;
-    if(hostIsAdmin){
-      startScreen.classList.remove('hidden');
-      const card=startScreen.querySelector('.card');
-      if(card){ card.innerHTML='<h1>수학의 계단</h1><div class="sub" style="margin-top:20px">선생님은 게임에 참여하지 않습니다.<br>학생들의 플레이와 랭킹을 확인하세요.</div>'; }
-      hud.classList.add('hidden'); controls.classList.add('hidden'); mathScreen.classList.add('hidden'); gameOverScreen.classList.add('hidden'); pauseScreen.classList.add('hidden');
-    } else {
-      setEmbeddedWaiting();
-    }
+  function setEmbeddedWaiting(isAdmin=false){
+    clearTransitions();
+    state='TITLE'; suspended=false; paused=false; mathPending=false; actionLock=false; visualFall=0;
+    [hud, controls, mathScreen, gameOverScreen, pauseScreen, startScreen, adminScreen].forEach(hide);
+    show(isAdmin ? adminScreen : startScreen);
+    const button=document.getElementById('playBtn');
+    button.disabled=true;
+    button.textContent='선생님이 시작할 때까지 기다리세요';
+    button.style.opacity='.65';
+    document.querySelector('.tip').textContent='캐릭터와 색상을 선택한 뒤 선생님이 게임을 시작하면 자동으로 시작됩니다.';
   }
 
   window.addEventListener('message', (event)=>{
-    if(event.origin !== window.location.origin) return;
+    if(event.origin !== window.location.origin || event.source !== window.parent) return;
     const d=event.data||{};
-    if(d.source!=='math-stairs') return;
-    if(d.type==='role'){
-      embeddedHost=true; hostIsAdmin=!!d.isAdmin; localPlayerId=d.selfId||localPlayerId;
-      if(Array.isArray(d.remotePlayers)) otherPlayers=Object.fromEntries(d.remotePlayers.map(p=>[p.id,p]));
-      if(d.mapSeed!=null) sharedSeed=(Number(d.mapSeed)>>>0)||sharedSeed;
-      mathMode = d.mathMode === 'NORMAL' ? 'NORMAL' : 'MATH';
-      setAdminView();
-      return;
+    if(!embeddedHost || d.source!=='math-stairs') return;
+    localPlayerId=d.selfId||localPlayerId;
+    if(Array.isArray(d.players)) otherPlayers=Object.fromEntries(d.players.map(player=>[player.id,player]));
+    if(d.type==='reset') setEmbeddedWaiting(d.isAdmin);
+    else if(d.type==='suspend') { suspended=true; clearTransitions(); }
+    else if(d.type==='start' && d.game){
+      if(d.isAdmin) setEmbeddedWaiting(true);
+      else {
+        sharedProblems=d.game.mathProblems;
+        mathMode=d.game.mathMode === 'NORMAL' ? 'NORMAL' : 'MATH';
+        startGame(d.game.mapSeed,d.game.progress);
+      }
     }
-    if(!embeddedHost || hostIsAdmin) return;
-    if(d.type==='start'){ mathMode = d.mathMode === 'NORMAL' ? 'NORMAL' : 'MATH'; startGame(d.mapSeed!=null?d.mapSeed:sharedSeed); return; }
-    if(d.type==='players'){ otherPlayers=d.players||{}; return; }
-    if(d.type==='reset'){ state='TITLE'; paused=false; mathPending=false; actionLock=false; visualFall=0; hud.classList.add('hidden'); controls.classList.add('hidden'); mathScreen.classList.add('hidden'); gameOverScreen.classList.add('hidden'); pauseScreen.classList.add('hidden'); setEmbeddedWaiting(); }
   });
 
   if(window.parent && window.parent !== window){
     embeddedHost=true;
+    document.getElementById('quitBtn').textContent='이번 판 끝내기';
     setEmbeddedWaiting();
     notifyHost('ready'); notifyProfile();
   }

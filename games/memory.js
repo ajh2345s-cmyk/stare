@@ -1,165 +1,173 @@
 const { competitionRanks, rankLines } = require('../rankUtils');
+
 const HEART_EMOJIS = ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🤎', '🩷', '🩵', '🩶'];
+const PREVIEW_MS = 3000;
+const ROUND_MS = 30000;
 
 module.exports = {
-    run: function(store, logic) {
-        store.gameMode = 'MEMORY';
-        store.data.memoryScores = {}; store.data.memoryStatus = {}; store.data.memoryRound = 0;
-        
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if (!p.isAdmin) {
-                p.isAlive = true; p.memoryIndex = 0; p.memoryFinished = false;
-                store.data.memoryScores[id] = 0; store.data.memoryStatus[id] = null;
-            }
-        });
-        store.io.emit('updateUserList', store.players);
-        this.updateRanking(store);
+    run(store, logic) {
+        store.data.memoryScores = {};
+        store.data.memoryRound = 0;
+        this.nextRound(store, logic);
     },
 
-    nextRound: function(store, logic) {
-        store.data.memoryRound++;
-        if (store.data.memoryRound > 5) { this.endGame(store, logic || require('../gameLogic')); return; }
-
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if(!p.isAdmin) { p.memoryIndex = 0; p.memoryFinished = false; store.data.memoryStatus[id] = '진행중'; }
-        });
-
-        const count = Math.max(4, Math.min(12, Number.parseInt(store.settings.memoryCount, 10) || 4));
-        let positions = [];
-        while (positions.length < count) {
-            let pos = Math.floor(Math.random() * 12);
-            if (!positions.includes(pos)) positions.push(pos);
+    nextRound(store, logic) {
+        if (store.data.memoryRound === 5) {
+            this.endGame(store, logic);
+            return;
         }
-        
-        let emojis = HEART_EMOJIS.slice(0, count);
-        store.data.memoryTargetSequence = positions;
-        store.data.memoryStartTime = Date.now();
-        
-        store.io.emit('memoryStartRound', { round: store.data.memoryRound, positions: positions, emojis: emojis });
-        this.updateAdminStatus(store); this.updateRanking(store);
 
-        if (store.timerMain) clearInterval(store.timerMain);
-        store.timerMain = setInterval(() => {
-            if (store.gameState !== 'PLAYING') { clearInterval(store.timerMain); return; }
-            
-            let elapsed = Date.now() - store.data.memoryStartTime;
-            let remaining = Math.max(0, 30 - Math.floor(elapsed / 1000));
-            store.io.emit('memoryTimeUpdate', remaining);
+        const count = store.settings.memoryCount;
+        const boxes = Array.from({ length: HEART_EMOJIS.length }, (_, index) => index);
+        for (let index = boxes.length - 1; index > 0; index--) {
+            const swap = Math.floor(Math.random() * (index + 1));
+            [boxes[index], boxes[swap]] = [boxes[swap], boxes[index]];
+        }
+        const round = store.openRound({
+            round: ++store.data.memoryRound,
+            positions: boxes.slice(0, count),
+            emojis: HEART_EMOJIS.slice(0, count)
+        }, PREVIEW_MS, ROUND_MS);
 
-            const alive = Object.values(store.players).filter(p => !p.isAdmin && p.isAlive && p.connected !== false);
-            const finished = alive.filter(p => p.memoryFinished);
-            
-            if (remaining <= 0 || (alive.length > 0 && alive.length === finished.length)) {
-                clearInterval(store.timerMain);
-                alive.forEach(p => {
-                    if (!p.memoryFinished) { store.data.memoryStatus[p.id] = '시간초과'; p.memoryFinished = true; }
-                });
-                store.io.emit('memoryRoundComplete');
-                this.updateRanking(store); this.updateAdminStatus(store);
-            }
-        }, 1000);
+        store.data.memoryStatus = {};
+        for (const player of store.participants()) {
+            player.memoryIndex = 0;
+            player.memoryFinished = false;
+            player.memoryReplayUntil = 0;
+            store.data.memoryScores[player.id] ??= 0;
+            store.data.memoryStatus[player.id] = '진행중';
+        }
+
+        store.io.emit('memoryStartRound', this.publicState(store));
+        this.updateAdminStatus(store);
+        this.updateRanking(store);
+
+        store.clearAllTimers();
+        store.timerTask = setTimeout(() => {
+            if (store.data.round === round) this.closeRound(store, '시간초과');
+        }, Math.max(0, round.endsAt - Date.now()));
     },
 
-    handleInput: function(store, logic, socketId, action) {
-        if (store.gameState !== 'PLAYING' || store.gameMode !== 'MEMORY') return;
-        const p = store.players[socketId];
-        if (!p || !p.isAlive || p.connected === false || p.isAdmin || p.memoryFinished) return;
+    publicState(store, id) {
+        const player = store.players[id];
+        return {
+            ...store.data.round,
+            serverNow: Date.now(),
+            closed: store.data.roundClosed,
+            index: player?.memoryIndex || 0,
+            replayUntil: player?.memoryReplayUntil || 0,
+            finished: !!player?.memoryFinished,
+            status: store.data.memoryStatus[id] || ''
+        };
+    },
 
+    handleInput(store, logic, id, action) {
+        if (store.gameMode !== 'MEMORY' || !store.canPlay(id)) return;
+        const player = store.players[id];
+        const round = store.data.round;
+        const now = Date.now();
+        if (player.memoryFinished || now < player.memoryReplayUntil) return;
+
+        let type;
+        let message;
+        const selected = action?.index;
         if (action === 'REPLAY') {
-            const now = Date.now();
-            if (p.memoryLastReplayAt && now - p.memoryLastReplayAt < 2500) return;
-            p.memoryLastReplayAt = now;
-            // [NaN 방지]
-            store.data.memoryScores[socketId] = (store.data.memoryScores[socketId] || 0) - 50; 
-            store.data.memoryStatus[socketId] = '다시보기(-50)';
-            store.io.to(socketId).emit('memoryFeedback', { type: 'penalty', msg: '-50점 (다시보기)' });
-        } 
-        else if (action && action.type === 'SELECT') {
-            const selectedIndex = Number.parseInt(action.index, 10);
-            const expectedIndex = store.data.memoryTargetSequence[p.memoryIndex];
-            if (!Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 11) return;
-            if (selectedIndex !== expectedIndex) {
-                p.memoryIndex = 0;
-                store.data.memoryScores[socketId] = (store.data.memoryScores[socketId] || 0) - 50;
-                store.data.memoryStatus[socketId] = '틀림(-50)';
-                store.io.to(socketId).emit('memoryFeedback', { type: 'wrong', msg: '-50점 (처음부터!)' });
-                this.updateRanking(store); this.updateAdminStatus(store);
-                return;
-            }
-            p.memoryIndex++;
-            store.data.memoryStatus[socketId] = '진행중..';
-            
-            if (p.memoryIndex >= store.data.memoryTargetSequence.length) {
-                p.memoryFinished = true;
-                store.data.memoryStatus[socketId] = '완료 🏁';
-                
-                let elapsed = Date.now() - store.data.memoryStartTime;
-                let remaining = Math.max(0, 30 - Math.floor(elapsed / 1000));
-                let earned = 600 + Math.floor(400 * (remaining / 30));
-                
-                // [NaN 방지]
-                store.data.memoryScores[socketId] = (store.data.memoryScores[socketId] || 0) + earned;
-                
-                store.io.to(socketId).emit('memoryFeedback', { type: 'finish', msg: `통과! +${earned}점 획득!` });
-
-                const alive = Object.values(store.players).filter(pl => !pl.isAdmin && pl.isAlive && pl.connected !== false);
-                const finished = alive.filter(pl => pl.memoryFinished);
-                if (alive.length > 0 && alive.length === finished.length) {
-                    if(store.timerMain) clearInterval(store.timerMain);
-                    store.io.emit('memoryRoundComplete');
+            player.memoryReplayUntil = Math.min(round.endsAt, now + PREVIEW_MS);
+            store.data.memoryScores[id] -= 50;
+            store.data.memoryStatus[id] = '다시보기(-50)';
+            type = 'replay';
+            message = '다시보기 (-50점)';
+        } else if (action?.type === 'SELECT' && Number.isInteger(selected) && selected >= 0 && selected < HEART_EMOJIS.length) {
+            if (selected !== round.positions[player.memoryIndex]) {
+                player.memoryIndex = 0;
+                store.data.memoryScores[id] -= 50;
+                store.data.memoryStatus[id] = '틀림(-50)';
+                type = 'wrong';
+                message = '틀렸어요. 처음부터 다시 선택하세요! (-50점)';
+            } else {
+                player.memoryIndex++;
+                type = 'progress';
+                message = '맞았어요! 다음 칸을 선택하세요.';
+                if (player.memoryIndex === round.positions.length) {
+                    player.memoryFinished = true;
+                    store.data.memoryStatus[id] = '완료 🏁';
+                    const remainingSeconds = Math.ceil((round.endsAt - now) / 1000);
+                    const earned = 600 + Math.floor(400 * (remainingSeconds / (ROUND_MS / 1000)));
+                    store.data.memoryScores[id] += earned;
+                    type = 'finish';
+                    message = `통과! +${earned}점 획득!`;
+                } else {
+                    store.data.memoryStatus[id] = '진행중';
                 }
             }
+        } else {
+            return;
         }
-        
-        this.updateRanking(store); this.updateAdminStatus(store);
-    },
 
-    forceRoundEnd: function(store, logic) {
-        if(store.timerMain) clearInterval(store.timerMain);
-        Object.values(store.players).forEach(p => {
-            if (!p.isAdmin && p.isAlive && p.connected !== false && !p.memoryFinished) {
-                store.data.memoryStatus[p.id] = '종료됨';
-                p.memoryFinished = true;
-            }
+        store.io.to(id).emit('memoryFeedback', {
+            roundId: round.roundId, type, message, selected,
+            index: player.memoryIndex,
+            replayUntil: player.memoryReplayUntil,
+            finished: player.memoryFinished
         });
-        store.io.emit('memoryRoundComplete');
-        this.updateRanking(store); this.updateAdminStatus(store);
+        this.checkFinish(store);
+        this.updateRanking(store);
+        this.updateAdminStatus(store);
     },
 
-    updateAdminStatus: function(store) {
+    checkFinish(store) {
+        if (store.participants().every(player => player.memoryFinished)) this.closeRound(store);
+    },
+
+    closeRound(store, unfinishedStatus = '종료됨') {
+        if (!store.closeRound()) return;
+        store.clearAllTimers();
+        for (const player of store.participants()) {
+            if (player.memoryFinished) continue;
+            player.memoryFinished = true;
+            store.data.memoryStatus[player.id] = unfinishedStatus;
+        }
+        store.io.emit('memoryRoundComplete', { roundId: store.data.round.roundId, unfinishedStatus });
+        this.updateRanking(store);
+        this.updateAdminStatus(store);
+    },
+
+    forceRoundEnd(store) {
+        this.closeRound(store);
+    },
+
+    updateAdminStatus(store) {
         if (!store.adminId) return;
-        const statusList = { correct: [], wrong: [], yet: [] };
-        Object.keys(store.players).forEach(id => {
-            const p = store.players[id];
-            if (p.isAdmin) return;
-            const stat = store.data.memoryStatus[id];
-            if (stat === '완료 🏁') statusList.correct.push(p.name);
-            else if (stat === '시간초과' || stat === '종료됨') statusList.wrong.push(p.name);
-            else if (p.connected !== false) statusList.yet.push(p.name);
-        });
-        store.io.to(store.adminId).emit('statusBoardUpdate', statusList);
+        const status = { correct: [], wrong: [], yet: [] };
+        for (const player of store.participants()) {
+            const value = store.data.memoryStatus[player.id];
+            if (value === '완료 🏁') status.correct.push(player.name);
+            else if (player.memoryFinished) status.wrong.push(player.name);
+            else status.yet.push(player.connected === false ? `${player.name} (재접속 대기)` : player.name);
+        }
+        store.io.to(store.adminId).emit('statusBoardUpdate', status);
     },
 
-    updateRanking: function(store) {
-        let entries = Object.keys(store.players)
-            .filter(id => !store.players[id].isAdmin && store.players[id].isAlive)
-            .map(id => ({ name: store.players[id].name, score: store.data.memoryScores[id] || 0, status: store.data.memoryStatus[id] || '', finished: store.players[id].memoryFinished }))
-            .sort((a, b) => b.score - a.score);
-
-        const ranked = competitionRanks(entries, e => e.score);
-        const rows = ranked.map(e => ({ rank: e.rank, name: e.name, value: `${e.score}점`, status: e.status, tone: e.finished ? 'success' : 'progress' }));
+    updateRanking(store) {
+        const entries = store.students().filter(player => player.hasPlayed).map(player => ({
+            name: player.name,
+            score: store.data.memoryScores[player.id],
+            status: store.data.memoryStatus[player.id] || '다음 라운드 대기',
+            finished: player.memoryFinished
+        })).sort((a, b) => b.score - a.score);
+        const rows = competitionRanks(entries, entry => entry.score).map(entry => ({
+            rank: entry.rank, name: entry.name, value: `${entry.score}점`,
+            status: entry.status, tone: entry.finished ? 'success' : 'progress'
+        }));
         store.io.emit('liveRankUpdate', { rows });
     },
 
-    endGame: function(store, logic) {
-        store.clearAllTimers();
-        let entries = Object.keys(store.players).filter(id => !store.players[id].isAdmin && store.players[id].isAlive).map(id => ({ name: store.players[id].name, score: store.data.memoryScores[id] })).sort((a, b) => b.score - a.score);
-        if (entries.length === 0) { logic.endGame("기억력 게임 종료", [], "참여한 학생이 없습니다."); return; }
-        const ranked = competitionRanks(entries, e => e.score);
-        let winners = ranked.filter(e => e.rank === 1).map(e => e.name);
-        let rankMsg = rankLines(ranked.slice(0, 10), e => `${e.score}점`);
-        logic.endGame("🧠 기억력 게임 최종 순위!", winners, rankMsg);
+    endGame(store, logic) {
+        const entries = store.students().filter(player => player.hasPlayed).map(player => ({
+            name: player.name, score: store.data.memoryScores[player.id]
+        })).sort((a, b) => b.score - a.score);
+        const ranked = competitionRanks(entries, entry => entry.score);
+        const winners = ranked.filter(entry => entry.rank === 1).map(entry => entry.name);
+        logic.endGame('🧠 기억력 게임 최종 순위!', winners, rankLines(ranked.slice(0, 10), entry => `${entry.score}점`));
     }
 };

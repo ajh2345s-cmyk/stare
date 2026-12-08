@@ -6,8 +6,16 @@ const crypto = require('crypto');
 
 const store = require('./gameStore');
 const logic = require('./gameLogic');
+const bond = require('./games/bond');
+const fifty = require('./games/fifty');
+const missing = require('./games/missing');
+const memory = require('./games/memory');
 const mathStairs = require('./games/math_stairs');
 const sudoku = require('./games/sudoku');
+const wolf = require('./games/wolf');
+const fruitBell = require('./games/fruit_bell');
+const pictureMatch = require('./games/picture_match');
+const { MAX_CARD_ROUNDS } = require('./games/card_rounds');
 
 const app = express();
 const server = http.createServer(app);
@@ -25,8 +33,44 @@ const clampInt = (value, min, max, fallback) => {
     const n = Number.parseInt(value, 10);
     return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 };
-const activeStudents = () => Object.values(store.players || {}).filter(p => p && !p.isAdmin && !p.isBot && p.isAlive && p.connected !== false);
 const newToken = () => crypto.randomBytes(24).toString('hex');
+const reconnectTimers = new Map();
+const RECONNECT_GRACE_MS = 15000;
+const playerDataKeys = [
+    'updownScores', 'updownHistory', 'fiftyScores', 'fiftyFinishTimes', 'bondScores', 'bondStatus', 'wolfScores',
+    'wolfStatus', 'wolfFound', 'missingScores', 'missingStatus', 'memoryScores', 'memoryStatus',
+    'mathStairsScores', 'sudokuScores', 'sudokuBoards'
+];
+
+function clearReconnectTimer(id) {
+    clearTimeout(reconnectTimers.get(id));
+    reconnectTimers.delete(id);
+}
+
+function updatePlayers() {
+    io.emit('updateUserList', store.players);
+    logic.refreshGame();
+}
+
+function initializeSocket(socket) {
+    const player = store.players[socket.id];
+    socket.emit('initData', {
+        myId: socket.id,
+        isAdmin: player.isAdmin,
+        gameMode: store.gameMode,
+        gameState: store.gameState,
+        matchId: store.matchId,
+        serverNow: Date.now(),
+        countdownEndsAt: store.data.countdownEndsAt,
+        players: store.players,
+        settings: store.settings,
+        isStudentRankVisible: store.data.isStudentRankVisible,
+        playerState: logic.playerState(socket.id),
+        result: store.data.lastResult,
+        isLocked: store.data.isLocked
+    });
+    updatePlayers();
+}
 function normalizeNickname(value) {
     const name = String(value ?? '').normalize('NFC').trim().replace(/\s+/g, ' ');
     if (!name || Array.from(name).length > 6) return null;
@@ -42,6 +86,7 @@ function resetInactivityTimer() {
     if (inactivityTimer) clearTimeout(inactivityTimer);
     inactivityTimer = setTimeout(() => {
         console.log("⏳ [자동 초기화] 3시간 동안 활동이 없어 방을 완전히 초기화합니다.");
+        for (const id of reconnectTimers.keys()) clearReconnectTimer(id);
         
         // 1. 모든 플레이어 및 비밀 도장 파기
         store.players = {};
@@ -59,15 +104,6 @@ function resetInactivityTimer() {
 // 서버 시작 시 타이머 최초 가동
 resetInactivityTimer();
 
-store.data = store.data || {};
-store.settings = { 
-    updownMax: 100, bondMode: 'MIX', bondRanges: ['9'], bondDisplay: 'NUM',
-    fiftyMode: 'NORMAL', fiftyTargetId: null,
-    wolfSpeed: 5, wolfShuffles: 15, wolfCount: 1, wolfSheepCount: 8, 
-    missingCategory: 'animal', missingSpeed: 10, missingCount: 5, missingOptionCount: 4,
-    memoryCount: 4, mathStairsMode: 'MATH', sudokuType: '2X2', sudokuDifficulty: 'EASY'
-};
-
 app.use(express.static(path.join(__dirname, 'public'))); 
 
 io.on('connection', (socket) => {
@@ -82,53 +118,38 @@ io.on('connection', (socket) => {
 
     socket.on('joinGame', (data) => {
         try {
-            store.players = store.players || {}; store.data = store.data || {}; 
-            if (store.data.isStudentRankVisible === undefined) store.data.isStudentRankVisible = true;
-            
-            const safeGameMode = store.gameMode || 'LOBBY';
-
             // [1] 도장을 들고 온 경우
             if (data && data.token) {
                 const oldId = store.tokens[data.token];
-                
-                if (oldId && store.players[oldId]) {
-                    store.players[socket.id] = store.players[oldId];
-                    store.players[socket.id].id = socket.id;
-                    store.players[socket.id].connected = true;
-                    store.players[socket.id].disconnectedAt = null;
-                    delete store.players[oldId]; 
-
-                    if (store.players[socket.id].isAdmin) {
-                        store.adminId = socket.id;
-                    }
-
-                    const dicts = ['updownScores', 'fiftyScores', 'fiftyFinishTimes', 'bondScores', 'bondStatus', 'wolfScores', 'wolfStatus', 'wolfFound', 'missingScores', 'missingStatus', 'memoryScores', 'memoryStatus', 'mathStairsScores', 'sudokuScores', 'sudokuBoards'];
-                    dicts.forEach(dict => {
-                        if (store.data[dict] && store.data[dict][oldId] !== undefined) {
-                            store.data[dict][socket.id] = store.data[dict][oldId];
-                            delete store.data[dict][oldId];
-                        }
-                    });
-
-                    store.tokens[data.token] = socket.id;
-                    if (store.settings.fiftyTargetId === oldId) store.settings.fiftyTargetId = socket.id;
-
-                    socket.emit('initData', { 
-                        myId: socket.id, isAdmin: store.players[socket.id].isAdmin, 
-                        gameMode: safeGameMode, gameState: store.gameState, players: store.players, settings: store.settings, 
-                        isStudentRankVisible: store.data.isStudentRankVisible,
-                        mathStairsSeed: store.data.mathStairsSeed || null,
-                        mathStairsProblems: store.data.mathStairsProblems || null,
-                        mathStairsStarted: !!store.data.mathStairsStarted,
-                        sudokuState: store.gameMode === 'SUDOKU' && store.data.sudokuPuzzle ? sudoku.publicState(store, socket.id) : null,
-                        isLocked: !!store.data.isLocked
-                    });
-                    io.emit('updateUserList', store.players);
-                    return;
-                } else {
+                const player = store.players[oldId];
+                if (!player) {
                     socket.emit('requireLogin');
                     return;
                 }
+
+                clearReconnectTimer(oldId);
+                if (oldId !== socket.id) {
+                    delete store.players[oldId];
+                    store.players[socket.id] = player;
+                    for (const key of playerDataKeys) {
+                        const values = store.data[key];
+                        if (values && Object.hasOwn(values, oldId)) {
+                            values[socket.id] = values[oldId];
+                            delete values[oldId];
+                        }
+                    }
+                    if (store.settings.fiftyTargetId === oldId) store.settings.fiftyTargetId = socket.id;
+                }
+                player.id = socket.id;
+                player.connected = true;
+                player.disconnectedAt = null;
+                if (player.isAdmin) store.adminId = socket.id;
+                if (store.gameMode === 'MATHSTAIRS' && store.gameState === 'PLAYING' && player.isAlive) {
+                    mathStairs.handleReconnect(store, socket.id);
+                }
+                store.tokens[data.token] = socket.id;
+                initializeSocket(socket);
+                return;
             }
 
             // [2] 처음 코드를 치고 들어온 경우
@@ -158,64 +179,24 @@ io.on('connection', (socket) => {
 
             } else {
                 if (store.data.isLocked) { socket.emit('joinError', '입장 제한'); return; }
-                store.players[socket.id] = { id: socket.id, name: nickname, isAdmin: false, isAlive: true, connected: true, disconnectedAt: null };
-
-                const p = store.players[socket.id];
-                p.updownFinished = false; p.updownAttempts = 0;
-                p.fiftyTarget = 1; p.fiftyFinished = false;
-                p.memoryIndex = 0; p.memoryFinished = false;
-
-                if(store.data) {
-                    store.data.updownScores = store.data.updownScores || {};
-                    store.data.updownScores[socket.id] = 0;
-                    store.data.fiftyScores = store.data.fiftyScores || {};
-                    store.data.fiftyScores[socket.id] = 1;
-                    store.data.bondScores = store.data.bondScores || {};
-                    store.data.bondScores[socket.id] = 0;
-                    store.data.bondStatus = store.data.bondStatus || {};
-                    store.data.bondStatus[socket.id] = null;
-                    store.data.wolfScores = store.data.wolfScores || {};
-                    store.data.wolfScores[socket.id] = 0;
-                    store.data.wolfStatus = store.data.wolfStatus || {};
-                    store.data.wolfStatus[socket.id] = null;
-                    store.data.missingScores = store.data.missingScores || {};
-                    store.data.missingScores[socket.id] = 0;
-                    store.data.missingStatus = store.data.missingStatus || {};
-                    store.data.missingStatus[socket.id] = null;
-                    store.data.memoryScores = store.data.memoryScores || {};
-                    store.data.memoryScores[socket.id] = 0;
-                    store.data.memoryStatus = store.data.memoryStatus || {};
-                    store.data.memoryStatus[socket.id] = null;
-                    store.data.mathStairsScores = store.data.mathStairsScores || {};
-                    store.data.mathStairsScores[socket.id] = { floor: 1, score: 0, state: 'ready' };
-                    store.data.sudokuScores = store.data.sudokuScores || {};
-                    store.data.sudokuScores[socket.id] = { filled: 0, finished: false, time: null, mistakes: 0 };
-                    p.sudokuFinished = false;
-                }
+                store.players[socket.id] = {
+                    id: socket.id, name: nickname, isAdmin: false, isAlive: false,
+                    hasPlayed: false, connected: true, disconnectedAt: null
+                };
 
                 const token = newToken();
                 store.tokens[token] = socket.id;
                 socket.emit('tokenAssigned', token);
             }
             
-            socket.emit('initData', { 
-                myId: socket.id, isAdmin: store.players[socket.id].isAdmin, 
-                gameMode: safeGameMode, gameState: store.gameState, players: store.players, settings: store.settings, 
-                isStudentRankVisible: store.data.isStudentRankVisible,
-                mathStairsSeed: store.data.mathStairsSeed || null,
-                mathStairsProblems: store.data.mathStairsProblems || null,
-                mathStairsStarted: !!store.data.mathStairsStarted,
-                sudokuState: store.gameMode === 'SUDOKU' && store.data.sudokuPuzzle ? sudoku.publicState(store, socket.id) : null,
-                isLocked: !!store.data.isLocked 
-            });
-            io.emit('updateUserList', store.players);
+            initializeSocket(socket);
         } catch (e) { console.error(e); }
     });
 
     socket.on('changeModeRequest', (mode) => { 
         try { 
             if (store.players[socket.id]?.isAdmin) {
-                const allowedModes = ['LOBBY', 'UPDOWN_READY', 'FIFTY_READY', 'BOND_READY', 'WOLF_READY', 'MISSING_READY', 'MEMORY_READY', 'MATHSTAIRS_READY', 'SUDOKU_READY'];
+                const allowedModes = ['LOBBY', 'UPDOWN_READY', 'FIFTY_READY', 'BOND_READY', 'WOLF_READY', 'MISSING_READY', 'MEMORY_READY', 'MATHSTAIRS_READY', 'SUDOKU_READY', 'FRUIT_BELL_READY', 'PICTURE_MATCH_READY'];
                 if (!allowedModes.includes(mode)) return;
                 const wasLocked = store.data.isLocked; 
                 logic.resetGame(mode); 
@@ -229,11 +210,12 @@ io.on('connection', (socket) => {
         try {
             const targetId = socket.id;
             if (store.players[targetId] && !store.players[targetId].isAdmin) {
+                clearReconnectTimer(targetId);
                 delete store.players[targetId];
                 for (let token in store.tokens) {
                     if (store.tokens[token] === targetId) { delete store.tokens[token]; break; }
                 }
-                io.emit('updateUserList', store.players);
+                updatePlayers();
             }
         } catch(e) { console.error('[socket]', e); }
     });
@@ -245,11 +227,11 @@ io.on('connection', (socket) => {
                 socket.emit('adminWarning', '늑대가 0마리라 게임을 시작할 수 없습니다. 늑대 마리수를 1마리 이상으로 설정하세요.');
                 return;
             }
-            logic.startGame();
+            logic.startGame(socket);
         } catch(e) { console.error('[socket]', e); }
     });
     socket.on('adminForceEnd', () => { try { if (store.players[socket.id]?.isAdmin) logic.forceEndGame(); } catch(e) { console.error('[socket]', e); } });
-    socket.on('adminForceRoundEnd', () => { try { logic.forceRoundEnd(socket.id); } catch(e) { console.error('[adminForceRoundEnd]', e); } });
+    socket.on('adminForceRoundEnd', () => { try { if (store.players[socket.id]?.isAdmin) logic.forceRoundEnd(); } catch(e) { console.error('[adminForceRoundEnd]', e); } });
 
     socket.on('toggleLock', () => { 
         try { 
@@ -264,12 +246,13 @@ io.on('connection', (socket) => {
         try { 
             if (store.players[socket.id]?.isAdmin && store.players[targetId]) { 
                 io.to(targetId).emit('kicked'); 
+                clearReconnectTimer(targetId);
                 delete store.players[targetId]; 
                 
                 for (let token in store.tokens) {
                     if (store.tokens[token] === targetId) { delete store.tokens[token]; break; }
                 }
-                io.emit('updateUserList', store.players); 
+                updatePlayers();
             } 
         } catch(e) { console.error('[socket]', e); } 
     });
@@ -345,78 +328,65 @@ io.on('connection', (socket) => {
         store.settings.sudokuDifficulty = ['EASY', 'MEDIUM', 'HARD'].includes(data?.difficulty) ? data.difficulty : 'EASY';
         broadcastSettings();
     });
+    socket.on('setFruitBellSeats', value => {
+        if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING') return;
+        store.settings.fruitBellSeats = clampInt(value, 2, 4, store.settings.fruitBellSeats);
+        broadcastSettings();
+    });
+    for (const [event, setting] of [['setFruitBellRounds', 'fruitBellRounds'], ['setPictureMatchRounds', 'pictureMatchRounds']]) {
+        socket.on(event, value => {
+            if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING') return;
+            store.settings[setting] = clampInt(value, 1, MAX_CARD_ROUNDS, store.settings[setting]);
+            broadcastSettings();
+        });
+    }
 
-    socket.on('adminNextRound', () => { 
-        try { 
-            if (store.players[socket.id]?.isAdmin) { 
-                if (store.gameState !== 'PLAYING') return;
-                const mode = store.gameMode; 
-                const alive = activeStudents();
-                if (alive.length === 0) { socket.emit('adminWarning', '현재 연결된 학생이 없습니다.'); return; }
-                let allDone = true;
-
-                if (mode.includes('BOND')) allDone = alive.every(p => store.data.bondStatus && store.data.bondStatus[p.id] !== null);
-                else if (mode.includes('WOLF')) allDone = alive.every(p => store.data.wolfStatus && store.data.wolfStatus[p.id] !== null);
-                else if (mode.includes('MISSING')) allDone = alive.every(p => store.data.missingStatus && store.data.missingStatus[p.id] !== null);
-                else if (mode.includes('MEMORY')) allDone = alive.every(p => store.data.memoryStatus && ['완료 🏁', '시간초과', '종료됨'].includes(store.data.memoryStatus[p.id]));
-
-                if (!allDone && alive.length > 0) {
-                    socket.emit('adminWarning', '아직 선택하지 않은 학생이 있습니다! 학생 관리 패널(⏳)을 확인하거나 강제 종료하세요.');
-                    return;
-                }
-
-                if (mode.includes('BOND')) require('./games/bond').nextProblem(store); 
-                else if (mode.includes('WOLF')) require('./games/wolf').nextRound(store);
-                else if (mode.includes('MISSING')) require('./games/missing').nextRound(store);
-                else if (mode.includes('MEMORY')) require('./games/memory').nextRound(store, logic);
-            } 
-        } catch(e) { console.error('[socket]', e); } 
+    socket.on('adminNextRound', () => {
+        try { if (store.players[socket.id]?.isAdmin) logic.nextRound(socket); }
+        catch (error) { console.error('[adminNextRound]', error); }
     });
 
-    socket.on('updownSubmit', (val) => { try { logic.handleUpdownInput(socket.id, val); } catch(e) { console.error('[socket]', e); } });
-    socket.on('fiftyClick', (num) => { try { require('./games/fifty').handleInput(store, logic, socket.id, num); } catch(e) { console.error('[socket]', e); } });
-    socket.on('bondSubmit', (ans) => { try { require('./games/bond').handleInput(store, logic, socket.id, ans); } catch(e) { console.error('[socket]', e); } });
-    socket.on('wolfSubmit', (idx) => { try { require('./games/wolf').handleInput(store, logic, socket.id, idx); } catch(e) { console.error('[socket]', e); } });
-    socket.on('missingSubmit', (choice) => { try { require('./games/missing').handleInput(store, logic, socket.id, choice); } catch(e) { console.error('[socket]', e); } });
-    socket.on('memorySubmit', (action) => { try { require('./games/memory').handleInput(store, logic, socket.id, action); } catch(e) { console.error('[socket]', e); } });
-    socket.on('sudokuProgress', (board) => { try { sudoku.handleProgress(store, logic, socket.id, board, false); } catch(e) { console.error('[socket]', e); } });
-    socket.on('sudokuSubmit', (board) => { try { sudoku.handleProgress(store, logic, socket.id, board, true); } catch(e) { console.error('[socket]', e); } });
+    function onPlay(event, handler, roundBased = false) {
+        socket.on(event, (value, context) => {
+            if (!store.canPlay(socket.id) || context?.matchId !== store.matchId) return;
+            if (roundBased && !store.canAnswerRound(context.roundId)) return;
+            try { handler(value); }
+            catch (error) { console.error(`[${event}]`, error); }
+        });
+    }
 
-
-    socket.on('mathStairsProgress', (data) => { try { mathStairs.handleProgress(store, socket.id, data); } catch(e) { console.error('[socket]', e); } });
-    socket.on('mathStairsGameOver', (data) => { try { mathStairs.handleGameOver(store, socket.id, data, logic); } catch(e) { console.error('[socket]', e); } });
+    onPlay('updownSubmit', value => logic.handleUpdownInput(socket.id, value));
+    onPlay('fiftyClick', value => fifty.handleInput(store, logic, socket.id, value));
+    onPlay('bondSubmit', value => bond.handleInput(store, logic, socket.id, value), true);
+    onPlay('wolfSubmit', value => wolf.handleInput(store, logic, socket.id, value), true);
+    onPlay('missingSubmit', value => missing.handleInput(store, logic, socket.id, value), true);
+    onPlay('memorySubmit', value => memory.handleInput(store, logic, socket.id, value), true);
+    onPlay('sudokuProgress', board => sudoku.handleProgress(store, logic, socket.id, board));
+    onPlay('sudokuSubmit', board => sudoku.handleProgress(store, logic, socket.id, board, true));
+    onPlay('fruitBellRing', turn => fruitBell.handleInput(store, logic, socket.id, turn), true);
+    onPlay('pictureMatchSelect', pictureId => pictureMatch.handleInput(store, logic, socket.id, pictureId), true);
+    onPlay('mathStairsProgress', value => mathStairs.handleProgress(store, socket.id, value));
+    onPlay('mathStairsGameOver', value => mathStairs.handleGameOver(store, socket.id, value, logic));
     socket.on('mathStairsProfile', (data) => { try { mathStairs.handleProfile(store, socket.id, data); } catch(e) { console.error('[socket]', e); } });
 
     socket.on('disconnect', () => {
         try {
             const leaving = store.players[socket.id];
             if (!leaving) return;
-            // 학교 태블릿의 일시적인 네트워크 끊김을 대비해 학생/토큰/점수를 즉시 삭제하지 않는다.
-            // 같은 토큰으로 재접속하면 기존 플레이어와 게임 상태를 그대로 복구한다.
             leaving.connected = false;
             leaving.disconnectedAt = Date.now();
-            leaving.id = socket.id;
             if (leaving.isAdmin) store.adminId = null;
-            io.emit('updateUserList', store.players);
-
-            if (!leaving.isAdmin && store.gameState === 'PLAYING') {
-                const active = activeStudents();
-                if (store.gameMode === 'UPDOWN') require('./games/updown').checkFinish(store, logic);
-                else if (store.gameMode === 'WOLF') {
-                    const game = require('./games/wolf'); game.updateAdminStatus(store);
-                    if (active.length > 0 && active.every(p => store.data.wolfStatus?.[p.id] !== null)) io.emit('wolfRoundComplete');
-                } else if (store.gameMode === 'MISSING') {
-                    const game = require('./games/missing'); game.updateAdminStatus(store);
-                    if (active.length > 0 && active.every(p => store.data.missingStatus?.[p.id] !== null)) io.emit('missingRoundComplete', { target: store.data.currentMissingTarget });
-                } else if (store.gameMode === 'MEMORY') {
-                    const game = require('./games/memory'); game.updateAdminStatus(store);
-                    if (active.length > 0 && active.every(p => p.memoryFinished)) io.emit('memoryRoundComplete');
-                } else if (store.gameMode === 'BOND') require('./games/bond').updateAdminStatus(store);
-                else if (store.gameMode === 'SUDOKU') {
-                    sudoku.updateRanking(store);
-                    if (active.length > 0 && active.every(p => p.sudokuFinished)) sudoku.endGame(store, logic);
-                }
+            if (!leaving.isAdmin && leaving.isAlive && store.gameState === 'PLAYING') {
+                if (store.gameMode === 'MATHSTAIRS') mathStairs.handleDisconnect(store, socket.id);
+                const timer = setTimeout(() => {
+                    reconnectTimers.delete(socket.id);
+                    if (store.players[socket.id] !== leaving || leaving.connected || !leaving.isAlive) return;
+                    leaving.isAlive = false;
+                    updatePlayers();
+                }, RECONNECT_GRACE_MS);
+                reconnectTimers.set(socket.id, timer);
             }
+            updatePlayers();
         } catch (e) { console.error('[disconnect]', e); }
     });
 

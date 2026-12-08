@@ -2,20 +2,33 @@ const socket = io(window.location.origin);
 const $ = id => document.getElementById(id);
 
 let myId, isAdmin = false, mode = 'LOBBY', players = {};
-let isGameRunning = false;
-let mathStairsSeed = null;
-let mathStairsStarted = false; 
+let gameState = 'WAITING';
+let matchId = 0;
+let sessionReady = false;
+let clockOffsetMs = 0;
+let round = null;
+let mathStairsState = null;
+let mathStairsPlayers = [];
+const gameplayTimers = new Set();
+const roundGames = ['BOND', 'WOLF', 'MISSING', 'MEMORY'];
+const automaticRoundGames = ['FRUIT_BELL', 'PICTURE_MATCH'];
+const narrowScreen = window.matchMedia('(max-width: 600px)');
 
-let updownBuffer = ""; let updownLock = true;
-let fiftyTarget = 1; let fiftyPenalty = false; 
-let fiftyHintTimer = null; 
-let fiftyTimerInterval = null; 
-let fiftyStartTimeClient = 0;  
+let updownBuffer = '';
+let updownLock = true;
+let updownMax = 100;
+let fiftyTarget = 1;
+let fiftyPenalty = false;
+let fiftyHintTimer = null;
+let fiftyClockTimer = null;
+let bondBuffer = '';
+let isBondFinished = true;
 
-let bondBuffer = ""; let isBondFinished = false;
-
-let wolfLock = true; let wolfPositions = []; 
-let missingLock = true; let memoryLock = true; let memoryTargetSequence = []; let memoryUserIndex = 0;
+let wolfAnimals = [];
+let wolfLock = true;
+let missingLock = true;
+let memoryLock = true;
+let memoryPreviewTimer = null;
 let sudokuBoard = []; let sudokuPuzzle = []; let sudokuConfig = null; let sudokuSelected = null; let sudokuFinished = false;
 
 let studentDoneMap = {}; 
@@ -28,16 +41,50 @@ const gameTitleMap = {
     'WOLF_READY': '🐺 늑대를 찾아라', 'WOLF': '🐺 늑대를 찾아라', 'MISSING_READY': '🕵️ 깜빡 퀴즈', 'MISSING': '🕵️ 깜빡 퀴즈',
     'MEMORY_READY': '🧠 기억력 게임', 'MEMORY': '🧠 기억력 게임',
     'MATHSTAIRS_READY': '🪜 수학의 계단', 'MATHSTAIRS': '🪜 수학의 계단',
-    'SUDOKU_READY': '🧩 스도쿠', 'SUDOKU': '🧩 스도쿠'
+    'SUDOKU_READY': '🧩 스도쿠', 'SUDOKU': '🧩 스도쿠',
+    'FRUIT_BELL_READY': '🔔 과일 다섯', 'FRUIT_BELL': '🔔 과일 다섯',
+    'PICTURE_MATCH_READY': '🃏 같은 그림 찾기', 'PICTURE_MATCH': '🃏 같은 그림 찾기'
 };
 
-window.onload = () => {
-    const savedToken = localStorage.getItem('mathGameToken');
-    if (savedToken) {
-        const el = $('login-screen');
-        if(el) el.style.display = 'none';
-    }
-};
+const currentMode = () => mode.replace(/_READY$/, '');
+const gameElementName = game => game === 'MATHSTAIRS' ? 'math-stairs' : game.toLowerCase().replaceAll('_', '-');
+const serverTime = () => Date.now() + clockOffsetMs;
+
+function syncClock(data) {
+    if (Number.isFinite(data.serverNow)) clockOffsetMs = data.serverNow - Date.now();
+}
+
+function afterDelay(callback, delay) {
+    const timer = setTimeout(() => {
+        gameplayTimers.delete(timer);
+        callback();
+    }, Math.max(0, delay));
+    gameplayTimers.add(timer);
+    return timer;
+}
+
+function cancelDelay(timer) {
+    clearTimeout(timer);
+    gameplayTimers.delete(timer);
+}
+
+function clearGameplayTimers() {
+    for (const timer of gameplayTimers) clearTimeout(timer);
+    gameplayTimers.clear();
+    fiftyHintTimer = null;
+    fiftyClockTimer = null;
+    memoryPreviewTimer = null;
+}
+
+function canPlay() {
+    return sessionReady && socket.connected && gameState === 'PLAYING' && !isAdmin && players[myId]?.isAlive;
+}
+
+function sendPlay(event, value) {
+    if (!canPlay() || round?.closed) return false;
+    socket.emit(event, value, { matchId, roundId: round?.roundId });
+    return true;
+}
 
 socket.on('connect', () => {
     const savedToken = localStorage.getItem('mathGameToken');
@@ -46,8 +93,19 @@ socket.on('connect', () => {
     }
 });
 
+socket.on('disconnect', () => {
+    sessionReady = false;
+    clearGameplayTimers();
+    cardGames.setInputAvailability();
+    safeDisplay('countdown-modal', 'none');
+    if (!myId) return;
+    safeDisplay('connection-status', 'block');
+    if (currentMode() === 'MATHSTAIRS') notifyMathStairsFrame('suspend');
+});
+
 socket.on('requireLogin', () => {
     localStorage.removeItem('mathGameToken');
+    safeDisplay('connection-status', 'none');
     safeDisplay('login-screen', 'flex');
 });
 
@@ -65,11 +123,13 @@ function logout() {
 
 function safeDisplay(id, state) { const el = $(id); if (el) el.style.setProperty('display', state, 'important'); }
 function safeText(id, text) { const el = $(id); if (el) el.innerText = text; }
-function toggleRankUI() {
-    const rankBox = $('live-rank'); const btn = $('rank-toggle-btn');
-    if (rankBox.classList.contains('collapsed')) { rankBox.classList.remove('collapsed'); btn.innerText = '접기'; } 
-    else { rankBox.classList.add('collapsed'); btn.innerText = '펴기'; }
+function setRankCollapsed(collapsed) {
+    $('live-rank').classList.toggle('collapsed', collapsed);
+    $('rank-toggle-btn').textContent = collapsed ? '순위 보기' : '접기';
+    $('rank-toggle-btn').setAttribute('aria-expanded', String(!collapsed));
 }
+function toggleRankUI() { setRankCollapsed(!$('live-rank').classList.contains('collapsed')); }
+narrowScreen.addEventListener('change', event => { if (event.matches && !isAdmin) setRankCollapsed(true); });
 
 function clearStatusBoard() {
     if(isAdmin) {
@@ -100,6 +160,11 @@ function updateMathStairsSettings() { socket.emit('setMathStairsSettings', { mod
 function updateSudokuSettings() { socket.emit('setSudokuSettings', { type: $('sudoku-type-select').value, difficulty: $('sudoku-difficulty-select').value }); }
 
 function confirmReset() { if (confirm("대기실로 돌아가시겠습니까?")) req('LOBBY'); }
+function confirmForceRoundEnd() {
+    const message = automaticRoundGames.includes(currentMode()) ? '이 라운드를 종료하시겠습니까?' :
+        '진행 중인 라운드를 강제로 종료하시겠습니까? (미응답자는 오답처리)';
+    if (confirm(message)) socket.emit('adminForceRoundEnd');
+}
 
 function join() {
     const code = $('code-in').value; const nick = $('nick-in').value.trim();
@@ -119,42 +184,58 @@ function updateMemoryReadyDisplay(settings) {
 }
 
 socket.on('initData', d => {
-    try {
-        safeDisplay('login-screen', 'none');
-        myId = d.myId; isAdmin = d.isAdmin; mode = d.gameMode || 'LOBBY'; players = d.players || {};
-        isGameRunning = ['COUNTDOWN', 'PLAYING', 'RESULT'].includes(d.gameState);
-        mathStairsSeed = d.mathStairsSeed ?? mathStairsSeed;
-        mathStairsStarted = !!d.mathStairsStarted;
-        window._mathStairsProblems = d.mathStairsProblems || window._mathStairsProblems || null;
-        window._mathStairsMode = d.settings && d.settings.mathStairsMode === 'NORMAL' ? 'NORMAL' : 'MATH';
-        isStudentRankVisible = d.isStudentRankVisible ?? true; 
-        
-        const lockBtn = $('lock-btn');
-        if (lockBtn) { 
-            lockBtn.innerText = d.isLocked ? '🔒 입장 제한됨' : '🔓 입장 허용 중'; 
-            lockBtn.style.background = d.isLocked ? '#ff7675' : '#636e72'; 
-        }
+    if (!myId && !d.isAdmin && narrowScreen.matches) setRankCollapsed(true);
+    myId = d.myId;
+    isAdmin = d.isAdmin;
+    mode = d.gameMode;
+    players = d.players;
+    gameState = d.gameState;
+    matchId = d.matchId;
+    sessionReady = true;
+    isStudentRankVisible = d.isStudentRankVisible;
+    syncClock(d);
+    resetGameView();
+    showLockStatus(d.isLocked);
+    safeDisplay('login-screen', 'none');
+    safeDisplay('connection-status', 'none');
+    safeDisplay('admin-panel', isAdmin ? 'flex' : 'none');
+    if (isAdmin) updateUserListAdmin();
+    applySettings(d.settings, true);
+    updateUI();
 
-        if (isAdmin) { safeDisplay('admin-panel', 'flex'); updateUserListAdmin(); }
-        updateMemoryReadyDisplay(d.settings);
-        if ($('sudoku-type-select') && d.settings?.sudokuType) $('sudoku-type-select').value = d.settings.sudokuType;
-        if ($('sudoku-difficulty-select') && d.settings?.sudokuDifficulty) $('sudoku-difficulty-select').value = d.settings.sudokuDifficulty;
-        if (d.sudokuState) startSudoku(d.sudokuState);
-        updateUI();
-        notifyMathStairsFrame('role');
-        // 수학의 계단은 서버의 mathStairsStart 신호로만 시작한다.
-        // initData의 PLAYING 상태를 보고 중복 시작시키지 않는다.
-    } catch(e) { console.error(e); }
+    if (d.gameState === 'COUNTDOWN') renderCountdown(d.countdownEndsAt);
+    if (d.playerState) {
+        const restore = {
+            UPDOWN: startUpdown, FIFTY: startFifty, BOND: startBond, WOLF: startWolf,
+            MISSING: startMissing, MEMORY: startMemory, MATHSTAIRS: startMathStairs, SUDOKU: startSudoku,
+            FRUIT_BELL: cardGames.startFruitBell, PICTURE_MATCH: cardGames.startPictureMatch
+        }[currentMode()];
+        restore(d.playerState);
+    }
+    if (d.result) showResult(d.result);
 });
 
-socket.on('settingsUpdated', s => {
-    updateMemoryReadyDisplay(s);
-    const mathModeSelect = $('math-stairs-mode-select');
-    if (mathModeSelect && s && s.mathStairsMode) mathModeSelect.value = s.mathStairsMode;
-    const sudokuType = $('sudoku-type-select'); const sudokuDifficulty = $('sudoku-difficulty-select');
-    if (sudokuType && s?.sudokuType) sudokuType.value = s.sudokuType;
-    if (sudokuDifficulty && s?.sudokuDifficulty) sudokuDifficulty.value = s.sudokuDifficulty;
-});
+function applySettings(settings, syncControls = false) {
+    updateMemoryReadyDisplay(settings);
+    cardGames.configure(settings);
+    if (gameState !== 'PLAYING' && currentMode() === 'UPDOWN') showUpdownRange(settings.updownMax);
+    if (!isAdmin || !syncControls) return;
+    const inputs = {
+        updownMax: 'updown-max-input', bondMode: 'modal-bond-mode', bondDisplay: 'modal-bond-display',
+        fiftyMode: 'fifty-mode-select', fiftyTargetId: 'fifty-target-select', wolfSpeed: 'wolf-speed',
+        wolfShuffles: 'wolf-shuffles', wolfSheepCount: 'wolf-sheep-cnt', wolfCount: 'wolf-cnt',
+        missingCategory: 'missing-cat', missingSpeed: 'missing-spd', missingCount: 'missing-cnt',
+        missingOptionCount: 'missing-opt', memoryCount: 'memory-cnt', mathStairsMode: 'math-stairs-mode-select',
+        sudokuType: 'sudoku-type-select', sudokuDifficulty: 'sudoku-difficulty-select'
+    };
+    for (const [key, id] of Object.entries(inputs)) $(id).value = settings[key] ?? '';
+    document.querySelectorAll('input[name="modal_bond_range"]').forEach(input => {
+        input.checked = settings.bondRanges.includes(input.value);
+    });
+    toggleFiftyTargetSelect();
+}
+
+socket.on('settingsUpdated', applySettings);
 
 socket.on('rankVisibilityUpdated', isVisible => {
     isStudentRankVisible = isVisible;
@@ -172,6 +253,11 @@ function renderLobbyGrid() {
 }
 
 function updateUI() {
+    const game = currentMode();
+    const playing = gameState === 'PLAYING';
+    const waitingForTurn = playing && !isAdmin && !players[myId]?.isAlive;
+    const hasRounds = roundGames.includes(game);
+    document.body.classList.toggle('student-view', !!myId && !isAdmin);
     let stuCount = Object.values(players).filter(p => !p.isAdmin).length;
     let onlineCount = Object.values(players).filter(p => !p.isAdmin && p.connected !== false).length;
     safeText('game-title-badge', (gameTitleMap[mode] || "수학 놀이 도구") + ` (${stuCount}명)`);
@@ -179,16 +265,15 @@ function updateUI() {
     const adminLabel = $('admin-label-users');
     if (adminLabel) adminLabel.innerHTML = `학생 관리 <span style="color:#f1c40f;font-size:10px;">(접속 ${onlineCount}/${stuCount}명)</span> <span class="toggle-btn">[접기]</span>`;
 
-    ['lobby-view', 'updown-game-area', 'fifty-game-area', 'bond-game-area', 'wolf-game-area', 'missing-game-area', 'memory-game-area', 'math-stairs-game-area', 'sudoku-game-area', 'live-rank', 'status-panel'].forEach(id => safeDisplay(id, 'none'));
+    ['lobby-view', 'updown-game-area', 'fifty-game-area', 'bond-game-area', 'wolf-game-area', 'missing-game-area', 'memory-game-area', 'math-stairs-game-area', 'sudoku-game-area', 'fruit-bell-game-area', 'picture-match-game-area', 'live-rank', 'status-panel'].forEach(id => safeDisplay(id, 'none'));
 
-    if (mode !== 'LOBBY') {
-        if (isAdmin || isStudentRankVisible) safeDisplay('live-rank', 'block');
-        else safeDisplay('live-rank', 'none');
-    }
+    safeDisplay('game-waiting', waitingForTurn ? 'grid' : 'none');
+    if (waitingForTurn) safeText('game-waiting', hasRounds || automaticRoundGames.includes(game) ? '다음 문제부터 참여할 수 있어요.' : '다음 판부터 참여할 수 있어요.');
+    if (mode !== 'LOBBY' && (isAdmin || isStudentRankVisible)) safeDisplay('live-rank', 'block');
 
     if (isAdmin) {
         const modeBtns = document.querySelectorAll('.mode-select-btn');
-        ['admin-start-btn', 'admin-next-btn', 'admin-stop-btn', 'admin-force-end-btn', 'admin-force-round-end-btn', 'setting-row-updown', 'admin-updown-answer-box', 'setting-row-fifty', 'setting-row-bond', 'setting-row-wolf', 'setting-row-missing', 'setting-row-memory', 'setting-row-math-stairs', 'setting-row-sudoku', 'logout-btn'].forEach(id => safeDisplay(id, 'none'));
+        ['admin-start-btn', 'admin-next-btn', 'admin-stop-btn', 'admin-force-end-btn', 'admin-force-round-end-btn', 'setting-row-updown', 'admin-updown-answer-box', 'setting-row-fifty', 'setting-row-bond', 'setting-row-wolf', 'setting-row-missing', 'setting-row-memory', 'setting-row-math-stairs', 'setting-row-sudoku', 'setting-row-fruit-bell', 'setting-row-picture-match', 'logout-btn'].forEach(id => safeDisplay(id, 'none'));
         if(modeBtns) modeBtns.forEach(b => b.style.display = 'none');
 
         const visBtn = $('toggle-rank-vis-btn');
@@ -197,26 +282,28 @@ function updateUI() {
             visBtn.style.background = isStudentRankVisible ? '#8e44ad' : '#27ae60';
         }
 
-        if (typeof mode === 'string' && (mode.includes('BOND') || mode.includes('WOLF') || mode.includes('MISSING') || mode.includes('MEMORY'))) {
-            safeDisplay('status-panel', 'block');
-        }
+        if (hasRounds) safeDisplay('status-panel', 'block');
 
         if (mode === 'LOBBY') { if(modeBtns) modeBtns.forEach(b => b.style.display = 'block'); }
-        else if (typeof mode === 'string') {
-            safeDisplay('admin-stop-btn', 'block'); safeDisplay('admin-force-end-btn', 'block');
-            
-            if (isGameRunning && (mode.includes('BOND') || mode.includes('WOLF') || mode.includes('MISSING') || mode.includes('MEMORY'))) {
-                safeDisplay('admin-force-round-end-btn', 'block');
+        else {
+            safeDisplay('admin-stop-btn', 'block');
+            safeDisplay('setting-row-' + gameElementName(game), 'block');
+            if (automaticRoundGames.includes(game)) {
+                $('setting-row-' + gameElementName(game)).querySelectorAll('input, select').forEach(input => {
+                    input.disabled = gameState !== 'WAITING';
+                });
             }
-
-            if (mode.includes('UPDOWN')) { safeDisplay('setting-row-updown', 'block'); safeDisplay('admin-updown-answer-box', 'block'); if(!isGameRunning) safeDisplay('admin-start-btn', 'block'); }
-            else if (mode.includes('FIFTY')) { safeDisplay('setting-row-fifty', 'block'); if(!isGameRunning) safeDisplay('admin-start-btn', 'block'); }
-            else if (mode.includes('BOND')) { safeDisplay('setting-row-bond', 'block'); if(isGameRunning) safeDisplay('admin-next-btn', 'block'); else safeDisplay('admin-start-btn', 'block'); }
-            else if (mode.includes('WOLF')) { safeDisplay('setting-row-wolf', 'block'); if(isGameRunning) safeDisplay('admin-next-btn', 'block'); else safeDisplay('admin-start-btn', 'block'); }
-            else if (mode.includes('MISSING')) { safeDisplay('setting-row-missing', 'block'); if(isGameRunning) safeDisplay('admin-next-btn', 'block'); else safeDisplay('admin-start-btn', 'block'); }
-            else if (mode.includes('MEMORY')) { safeDisplay('setting-row-memory', 'block'); if(isGameRunning) safeDisplay('admin-next-btn', 'block'); else safeDisplay('admin-start-btn', 'block'); }
-            else if (mode.includes('MATHSTAIRS')) { safeDisplay('setting-row-math-stairs', 'block'); if(!isGameRunning) safeDisplay('admin-start-btn', 'block'); }
-            else if (mode.includes('SUDOKU')) { safeDisplay('setting-row-sudoku', 'block'); if(!isGameRunning) safeDisplay('admin-start-btn', 'block'); }
+            if (game === 'UPDOWN') safeDisplay('admin-updown-answer-box', 'block');
+            if (gameState === 'WAITING') safeDisplay('admin-start-btn', 'block');
+            else safeDisplay('admin-force-end-btn', 'block');
+            if (playing && hasRounds) {
+                safeDisplay('admin-next-btn', 'block');
+                $('admin-next-btn').disabled = !round?.closed;
+            }
+            if (playing && (hasRounds || automaticRoundGames.includes(game))) {
+                safeDisplay('admin-force-round-end-btn', 'block');
+                $('admin-force-round-end-btn').disabled = !round || round.closed;
+            }
         }
     }
 
@@ -225,17 +312,13 @@ function updateUI() {
         renderLobbyGrid(); 
         if (!isAdmin) safeDisplay('logout-btn', 'block'); 
     } 
-    else if (typeof mode === 'string') {
+    else {
         safeDisplay('logout-btn', 'none');
-        if (mode.includes('MATHSTAIRS')) notifyMathStairsFrame(); 
-        if (mode.includes('UPDOWN')) safeDisplay('updown-game-area', 'flex');
-        else if (mode.includes('FIFTY')) { safeDisplay('fifty-game-area', 'flex'); if (mode === 'FIFTY_READY' && $('fifty-grid') && $('fifty-grid').innerHTML === '') $('fifty-grid').innerHTML = Array(16).fill('<div class="fifty-cell placeholder"></div>').join(''); }
-        else if (mode.includes('BOND')) safeDisplay('bond-game-area', 'flex');
-        else if (mode.includes('WOLF')) safeDisplay('wolf-game-area', 'flex');
-        else if (mode.includes('MISSING')) safeDisplay('missing-game-area', 'flex');
-        else if (mode.includes('MEMORY')) safeDisplay('memory-game-area', 'flex');
-        else if (mode.includes('MATHSTAIRS')) safeDisplay('math-stairs-game-area', 'flex');
-        else if (mode.includes('SUDOKU')) safeDisplay('sudoku-game-area', 'flex');
+        if (waitingForTurn) return;
+        safeDisplay(gameElementName(game) + '-game-area', 'flex');
+        if (game === 'FIFTY' && gameState !== 'PLAYING' && !$('fifty-grid').hasChildNodes()) {
+            $('fifty-grid').innerHTML = Array(16).fill('<div class="fifty-cell placeholder"></div>').join('');
+        }
     }
 }
 
@@ -247,10 +330,8 @@ function updateUserListAdmin() {
     if (ts) { ts.replaceChildren(); const base = document.createElement('option'); base.value = ''; base.textContent = '-- 타겟 선택 --'; ts.appendChild(base); }
     Object.values(players).forEach(p => {
         if (p.isAdmin) return;
-        let statusIcon = "";
-        if (typeof mode === 'string' && (mode.includes('BOND') || mode.includes('WOLF') || mode.includes('MISSING') || mode.includes('MEMORY'))) {
-            statusIcon = studentDoneMap[p.name] || "⏳"; 
-        }
+        let statusIcon = '';
+        if (gameState === 'PLAYING' && roundGames.includes(currentMode())) statusIcon = studentDoneMap[p.name] || (p.isAlive ? '⏳' : '다음 문제 대기');
         if (list) {
             const row = document.createElement('div'); row.className = 'kick-row';
             const label = document.createElement('span');
@@ -267,13 +348,15 @@ function req(m) { socket.emit('changeModeRequest', m); }
 function kickUser(id) { if (confirm('내보내시겠습니까?')) socket.emit('kickUser', id); }
 function toggleLock() { socket.emit('toggleLock'); }
 
-socket.on('lockStatus', l => { 
+function showLockStatus(l) {
     const b = $('lock-btn'); 
     if (b) { 
         b.innerText = l ? '🔒 입장 제한됨' : '🔓 입장 허용 중'; 
         b.style.background = l ? '#ff7675' : '#636e72'; 
     } 
-});
+}
+
+socket.on('lockStatus', showLockStatus);
 
 socket.on('kicked', () => { 
     localStorage.removeItem('mathGameToken');
@@ -281,44 +364,105 @@ socket.on('kicked', () => {
     location.reload(); 
 });
 
-socket.on('hardReset', d => {
-    mathStairsStarted = false;
-    mode = d.mode || 'LOBBY'; players = d.players || {}; isGameRunning = false; studentDoneMap = {};
-    mathStairsSeed = null;
-    safeText('updown-history', ''); updownBuffer = ""; safeText('updown-display', '0'); safeText('updown-feedback', 'START');
-    bondBuffer = ""; isBondFinished = false; safeText('bond-display', ''); safeText('bond-msg', '');
-    if($('fifty-grid')) $('fifty-grid').innerHTML = ''; 
-    
-    if(fiftyHintTimer) clearTimeout(fiftyHintTimer); 
-    if(fiftyTimerInterval) clearInterval(fiftyTimerInterval); 
-    safeText('fifty-timer-display', '⏱️ 0.00초');
-
-    safeDisplay('modal-layer', 'none'); 
-    safeText('wolf-msg', '선생님이 게임을 시작할 때까지 기다리세요!');
-    safeDisplay('missing-quiz-view', 'none'); safeDisplay('missing-stage-view', 'flex'); safeText('missing-msg', '대기중...');
-    safeText('memory-msg', '대기중...'); safeDisplay('memory-timer-display', 'none'); safeDisplay('memory-replay-btn', 'none');
-    sudokuBoard = []; sudokuPuzzle = []; sudokuConfig = null; sudokuSelected = null; sudokuFinished = false;
-    if ($('sudoku-grid')) $('sudoku-grid').replaceChildren();
-    if ($('sudoku-keypad')) $('sudoku-keypad').replaceChildren();
-    safeText('sudoku-feedback', ''); safeText('sudoku-info', '선생님이 게임을 시작할 때까지 기다리세요!');
-    const mathModeSelect = $('math-stairs-mode-select');
-    if (mathModeSelect && d && d.settings && d.settings.mathStairsMode) mathModeSelect.value = d.settings.mathStairsMode;
-    if ($('sudoku-type-select') && d?.settings?.sudokuType) $('sudoku-type-select').value = d.settings.sudokuType;
-    if ($('sudoku-difficulty-select') && d?.settings?.sudokuDifficulty) $('sudoku-difficulty-select').value = d.settings.sudokuDifficulty;
-    Array.from(document.querySelectorAll('.mem-box')).forEach(b => b.classList.remove('show-heart', 'active', 'incorrect', 'preview-white'));
-    updateMemoryReadyDisplay(d.settings);
-    updateUI();
+function resetGameView() {
+    clearGameplayTimers();
+    round = null;
+    cardGames.reset();
+    clearStatusBoard();
+    mathStairsState = null;
+    mathStairsPlayers = [];
     notifyMathStairsFrame('reset');
+    safeDisplay('countdown-modal', 'none');
+    safeDisplay('modal-layer', 'none');
+    for (const id of ['updown-history', 'fifty-grid', 'wolf-stage', 'missing-options', 'sudoku-grid', 'sudoku-keypad', 'rank-content']) {
+        $(id).replaceChildren();
+    }
+    updownBuffer = '';
+    updownLock = true;
+    safeText('updown-display', '0');
+    safeText('updown-feedback', '시작 대기');
+    safeText('admin-updown-answer-text', '???');
+    fiftyPenalty = false;
+    $('fifty-grid').classList.remove('blind');
+    safeText('fifty-target', '1');
+    safeText('fifty-timer-display', '⏱️ 0.00초');
+    bondBuffer = '';
+    isBondFinished = true;
+    safeText('bond-display', '');
+    safeText('bond-msg', '');
+    safeText('bond-solution', '');
+    safeDisplay('bond-solution', 'none');
+    for (const id of ['bond-top', 'bond-left', 'bond-right']) {
+        $(id).replaceChildren();
+        $(id).classList.remove('question', 'revealed');
+        $(id).removeAttribute('aria-label');
+    }
+    wolfAnimals = [];
+    wolfLock = true;
+    safeText('wolf-msg', '선생님이 시작하면 늑대를 찾아보세요!');
+    missingLock = true;
+    safeDisplay('missing-quiz-view', 'none');
+    safeDisplay('missing-stage-view', 'flex');
+    safeText('missing-msg', '선생님이 시작하면 그림을 잘 보세요!');
+    safeText('missing-emoji-display', '');
+    memoryLock = true;
+    safeText('memory-msg', '선생님이 게임을 시작할 때까지 기다리세요!');
+    safeDisplay('memory-timer-display', 'none');
+    safeDisplay('memory-replay-btn', 'none');
+    document.querySelectorAll('.mem-box').forEach(box => box.classList.remove('show-heart', 'active', 'incorrect', 'preview-white'));
+    sudokuBoard = []; sudokuPuzzle = []; sudokuConfig = null; sudokuSelected = null; sudokuFinished = false;
+    safeText('sudoku-feedback', ''); safeText('sudoku-info', '선생님이 게임을 시작할 때까지 기다리세요!');
+}
+
+socket.on('hardReset', d => {
+    mode = d.mode;
+    players = d.players;
+    gameState = 'WAITING';
+    resetGameView();
+    applySettings(d.settings, true);
+    updateUI();
 });
+
+function renderCountdown(endsAt) {
+    const remaining = endsAt - serverTime();
+    if (remaining <= 0) {
+        safeDisplay('countdown-modal', 'none');
+        return;
+    }
+    const count = Math.ceil((remaining - 500) / 1000);
+    safeText('countdown-modal', count > 0 ? count : '시작!');
+    safeDisplay('countdown-modal', 'flex');
+    afterDelay(() => renderCountdown(endsAt), Math.min(100, remaining));
+}
 
 socket.on('startCountdown', d => {
-    isGameRunning = true; studentDoneMap = {}; clearStatusBoard(); updateUI();
-    const modal = $('countdown-modal'); if(!modal) return; modal.style.display = 'flex'; let count = d.seconds; modal.innerText = count;
-    const interval = setInterval(() => {
-        count--; if (count > 0) modal.innerText = count; 
-        else { modal.innerText = "시작!"; setTimeout(() => { modal.style.display = 'none'; clearInterval(interval); }, 500); }
-    }, 1000);
+    gameState = 'COUNTDOWN';
+    matchId = d.matchId;
+    syncClock(d);
+    resetGameView();
+    updateUI();
+    renderCountdown(d.countdownEndsAt);
 });
+
+function beginGameView(game, data, roundBased = false) {
+    clearGameplayTimers();
+    safeDisplay('countdown-modal', 'none');
+    mode = game;
+    gameState = 'PLAYING';
+    syncClock(data);
+    round = roundBased ? { ...data } : null;
+    if (roundBased) clearStatusBoard();
+    updateUI();
+    return isAdmin || canPlay();
+}
+
+function finishRoundView(data) {
+    if (!round || data.roundId !== round.roundId || gameState !== 'PLAYING') return false;
+    clearGameplayTimers();
+    round.closed = true;
+    updateUI();
+    return true;
+}
 
 function toggleAdmin(id, btn) {
     const el = $(id); const span = btn.querySelector('.toggle-btn');
@@ -326,20 +470,42 @@ function toggleAdmin(id, btn) {
     else { el.style.display = 'none'; span.innerText = '[펼치기]'; }
 }
 
-socket.on('finalVictory', d => showResult(d.title, "명예의 전당: " + d.winners.join(', '), d.customMsg));
-socket.on('gameTerminated', d => showResult(d.title, d.message));
+socket.on('gameResult', showResult);
 
-function showResult(title, content, sub) {
-    isGameRunning = false; updateUI(); 
-    
-    // [핵심 수정] 선생님이 '즉시 게임 종료'를 누르면 클라이언트의 모든 타이머를 완전히 멈춤
-    if(fiftyHintTimer) clearTimeout(fiftyHintTimer);
-    if(fiftyTimerInterval) clearInterval(fiftyTimerInterval);
+function showResult(result) {
+    clearGameplayTimers();
+    gameState = 'WAITING';
+    cardGames.finish();
+    round = null;
+    mathStairsState = null;
+    notifyMathStairsFrame('reset');
+    safeDisplay('countdown-modal', 'none');
+    safeDisplay('memory-replay-btn', 'none');
+    $('fifty-grid').classList.remove('blind');
+    stopMemoryPreview();
+    updateUI();
 
-    let html = `<h2>${title}</h2><div style="font-size:16px; margin:10px 0;">${content}</div>`;
-    if(sub) html += `<div style="font-size:14px; color:#666; text-align:left;">${sub}</div>`;
-    html += `<button class="close-result-btn" onclick="$('modal-layer').style.display='none'">닫기</button>`;
-    $('modal-layer').innerHTML = html; $('modal-layer').style.display = 'block';
+    const modal = $('modal-layer');
+    const title = document.createElement('h2');
+    title.textContent = result.title;
+    modal.replaceChildren(title);
+    if (result.winners.length) {
+        const winners = document.createElement('div');
+        winners.textContent = '명예의 전당: ' + result.winners.join(', ');
+        modal.appendChild(winners);
+    }
+    if (result.message) {
+        const message = document.createElement('div');
+        message.className = 'result-message';
+        message.innerHTML = result.message;
+        modal.appendChild(message);
+    }
+    const close = document.createElement('button');
+    close.className = 'close-result-btn';
+    close.textContent = '닫기';
+    close.onclick = () => safeDisplay('modal-layer', 'none');
+    modal.appendChild(close);
+    safeDisplay('modal-layer', 'block');
 }
 
 function showQRCode() { 
@@ -362,67 +528,41 @@ function closeQR() {
 }
 
 
-function notifyMathStairsFrame(action) {
+function notifyMathStairsFrame(type) {
     const frame = $('math-stairs-frame');
-    if (!frame || !frame.contentWindow) return;
-
-    if (action === 'role') {
-        frame.contentWindow.postMessage({
-            source:'math-stairs',
-            type:'role',
-            isAdmin,
-            gameState: mathStairsStarted ? 'PLAYING' : 'WAITING',
-            mapSeed: mathStairsSeed,
-            mathProblems: window._mathStairsProblems || null,
-            mathMode: window._mathStairsMode || 'MATH',
-            remotePlayers: window._mathStairsPlayers || [],
-            selfId: myId
-        }, window.location.origin);
-        return;
-    }
-
+    if (!frame?.contentWindow) return;
     frame.contentWindow.postMessage({
-        source:'math-stairs',
-        type: action,
-        mapSeed: mathStairsSeed,
-        mathProblems: window._mathStairsProblems || null,
-        mathMode: window._mathStairsMode || 'MATH'
+        source: 'math-stairs', type, isAdmin, selfId: myId,
+        game: mathStairsState, players: mathStairsPlayers
     }, window.location.origin);
 }
 
-window.addEventListener('message', (event) => {
-    if (event.origin !== window.location.origin) return;
-    const d = event.data || {};
-    if (d.source !== 'math-stairs') return;
-    if (d.type === 'ready') {
-        notifyMathStairsFrame('role');
-    } else if (d.type === 'progress') {
-        if (!isAdmin && mode.includes('MATHSTAIRS')) socket.emit('mathStairsProgress', { floor:d.floor, score:d.score, state:d.state, x:d.x, y:d.y, facing:d.facing, character:d.character, colorIndex:d.colorIndex });
-    } else if (d.type === 'gameOver') {
-        if (!isAdmin && mode.includes('MATHSTAIRS')) socket.emit('mathStairsGameOver', { floor:d.floor, score:d.score });
-    }
- else if (d.type === 'profile') {
-        if (!isAdmin && mode.includes('MATHSTAIRS')) socket.emit('mathStairsProfile', { character:d.character, colorIndex:d.colorIndex });
-    }
-});
+function startMathStairs(data) {
+    if (!beginGameView('MATHSTAIRS', data)) return;
+    mathStairsState = data;
+    notifyMathStairsFrame('start');
+}
 
-socket.on('mathStairsStart', d => {
-    mathStairsSeed = d && d.mapSeed != null ? Number(d.mapSeed) >>> 0 : mathStairsSeed;
-    mathStairsStarted = true;
-    window._mathStairsProblems = d && d.mathProblems ? d.mathProblems : null;
-    window._mathStairsMode = d && d.mathMode === 'NORMAL' ? 'NORMAL' : 'MATH';
-    if (mode.includes('MATHSTAIRS') && !isAdmin) notifyMathStairsFrame('start');
-});
-
-socket.on('mathStairsPlayersUpdate', list => {
-    window._mathStairsPlayers = Array.isArray(list) ? list : [];
+window.addEventListener('message', event => {
     const frame = $('math-stairs-frame');
-    if (!frame || !frame.contentWindow) return;
-    frame.contentWindow.postMessage({
-        source:'math-stairs',
-        type:'players',
-        players: window._mathStairsPlayers
-    }, window.location.origin);
+    if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
+    const data = event.data;
+    if (data?.source !== 'math-stairs') return;
+    if (data.type === 'ready') {
+        notifyMathStairsFrame(mathStairsState ? 'start' : 'reset');
+    } else if (currentMode() === 'MATHSTAIRS') {
+        if (data.type === 'progress') sendPlay('mathStairsProgress', data);
+        if (data.type === 'gameOver') sendPlay('mathStairsGameOver', data);
+        if (data.type === 'profile' && sessionReady && socket.connected && !isAdmin) {
+            socket.emit('mathStairsProfile', data);
+        }
+    }
+});
+
+socket.on('mathStairsStart', startMathStairs);
+socket.on('mathStairsPlayersUpdate', list => {
+    mathStairsPlayers = Array.isArray(list) ? list : [];
+    notifyMathStairsFrame('players');
 });
 
 socket.on('liveRankUpdate', payload => {
@@ -462,319 +602,523 @@ socket.on('statusBoardUpdate', list => {
     }
 });
 
-socket.on('wolfRoundComplete', () => { if(isAdmin) safeText('wolf-msg', '✨ 전원 선택 완료! [다음 라운드]를 눌러주세요.'); });
-socket.on('missingRoundComplete', (d) => { 
-    if(isAdmin) safeText('missing-quiz-msg', `✨ 전원 선택 완료! 정답: ${d.target} [다음 라운드]를 눌러주세요.`); 
-    else safeText('missing-quiz-msg', `✨ 라운드 종료! 정답은 [ ${d.target} ] 입니다!`);
-    const opts = document.querySelectorAll('.option-btn');
-    opts.forEach(btn => {
-        const emojiDiv = btn.querySelector('.option-emoji');
-        if (emojiDiv && emojiDiv.innerText === d.target) {
-            btn.style.backgroundColor = "#d4edda"; btn.style.borderColor = "#28a745"; btn.style.transform = "scale(1.1)"; btn.style.zIndex = "10";
-        } else btn.style.opacity = "0.4";
-    });
-});
-socket.on('memoryRoundComplete', () => { if(isAdmin) safeText('memory-msg', '✨ 라운드 종료! [다음 라운드]를 눌러주세요.'); });
-
-// --- [업다운 게임] ---
-socket.on('updownStart', d => { safeText('updown-display', '?'); safeText('updown-feedback', 'START'); if($('updown-history')) $('updown-history').innerHTML = ''; updownBuffer = ""; updownLock = false; });
-socket.on('updownResult', d => { const fb = $('updown-feedback'); const hist = $('updown-history'); let arr="", cls=""; if(d.result==='UP'){arr="🔺 업";cls="ud-up";}else if(d.result==='DOWN'){arr="🔻 다운";cls="ud-down";}else{arr="🎉 정답";cls="ud-correct";updownLock=true;} if(fb)fb.innerHTML=`<span class="${cls}">${arr}</span>`; if(hist){hist.innerHTML=`<div class="ud-hist-item"><span>${d.guess}</span><span class="${cls}">${arr}</span></div>`+hist.innerHTML;} updownBuffer=""; safeText('updown-display','0'); });
-socket.on('updownAnswer', ans => safeText('admin-updown-answer-text', ans));
-function toggleAdminAnswer() { const el = $('admin-updown-answer-text'); el.style.display = (el.style.display === 'none') ? 'block' : 'none'; }
-function udIn(num) { if (updownLock || isAdmin || updownBuffer.length >= 5) return; updownBuffer += num; safeText('updown-display', parseInt(updownBuffer)); }
-function udDel() { if (updownLock || isAdmin) return; updownBuffer = updownBuffer.slice(0, -1); safeText('updown-display', updownBuffer || "0"); }
-function udSubmit() { if (updownLock || isAdmin || !updownBuffer) return; socket.emit('updownSubmit', updownBuffer); }
-
-
-// --- [1to50 & 힌트 기능 & 타이머 기능] ---
-function startFiftyHintTimer() {
-    if (fiftyHintTimer) clearTimeout(fiftyHintTimer);
-    
-    fiftyHintTimer = setTimeout(() => {
-        const cells = document.querySelectorAll('.fifty-cell');
-        cells.forEach(c => {
-            if (parseInt(c.innerText) === fiftyTarget && !c.classList.contains('empty')) {
-                c.classList.add('hint-blink');
-            }
-        });
-    }, 3000); 
-}
-
-socket.on('fiftyStart', d => {
-    if(fiftyHintTimer) clearTimeout(fiftyHintTimer);
-    
-    fiftyStartTimeClient = Date.now();
-    if(fiftyTimerInterval) clearInterval(fiftyTimerInterval);
-    safeText('fifty-timer-display', '⏱️ 0.00초');
-    fiftyTimerInterval = setInterval(() => {
-        let elapsed = ((Date.now() - fiftyStartTimeClient) / 1000).toFixed(2);
-        safeText('fifty-timer-display', `⏱️ ${elapsed}초`);
-    }, 50);
-
-    fiftyTarget = 1; safeText('fifty-target', '1'); const grid = $('fifty-grid'); if(!grid) return; grid.innerHTML = ''; const col = `hsl(${Math.floor(Math.random()*360)}, 60%, 50%)`;
-    d.seed.forEach(num => {
-        const c = document.createElement('div'); c.className = 'fifty-cell'; c.innerText = num; c.style.background = col;
-        const handleFifty = (e) => { 
-            e.preventDefault(); 
-            
-            // [핵심 수정] isGameRunning이 false면(즉시 종료 버튼이 눌렸다면) 클릭 100% 무시
-            if(!isGameRunning || isAdmin || fiftyPenalty) return; 
-            
-            const currentNum = parseInt(c.innerText); if(isNaN(currentNum)) return;
-            
-            if(currentNum === fiftyTarget) { 
-                if(fiftyHintTimer) clearTimeout(fiftyHintTimer);
-                document.querySelectorAll('.fifty-cell').forEach(cell => cell.classList.remove('hint-blink'));
-                
-                socket.emit('fiftyClick', currentNum); const nextNum = currentNum + 16; fiftyTarget++; safeText('fifty-target', fiftyTarget <= 50 ? fiftyTarget : "완주!");
-                if(nextNum <= 50) c.innerText = nextNum; else { c.innerText = ""; c.className = 'fifty-cell empty'; }
-                
-                if (fiftyTarget <= 50) startFiftyHintTimer();
-
-            } else { 
-                if(!fiftyPenalty) { fiftyPenalty = true; grid.classList.add('blind'); setTimeout(() => { grid.classList.remove('blind'); fiftyPenalty = false; }, 500); } 
-            }
-        };
-        c.onmousedown = handleFifty; c.ontouchstart = handleFifty; grid.appendChild(c);
-    });
-    
-    startFiftyHintTimer();
-});
-socket.on('fiftyFinish', t => {
-    safeText('fifty-target', `기록: ${t}초`);
-    if(fiftyHintTimer) clearTimeout(fiftyHintTimer);
-    if(fiftyTimerInterval) clearInterval(fiftyTimerInterval); 
-    safeText('fifty-timer-display', `⏱️ ${t}초 (완료)`); 
-});
-
-// --- [가르기 모으기] ---
-socket.on('bondNext', prob => {
-    bondBuffer = ""; isBondFinished = false; safeText('bond-display', ''); safeText('bond-msg', '');
-    clearStatusBoard();
-    const t = { top: $('bond-top'), left: $('bond-left'), right: $('bond-right') };
-    Object.values(t).forEach(e => { if(e) {e.innerHTML = ''; e.classList.remove('question');} });
-    const ren = (v, e) => { if(!e) return; if(prob.displayType==='DOT'){let html='<div class="dots-container">';for(let i=0;i<v;i++)html+='<div class="dot"></div>';html+='</div>';e.innerHTML=html;}else e.innerText=v; };
-    if(prob.targetPos==='top') { t.top.innerText='?'; t.top.classList.add('question'); ren(prob.part1, t.left); ren(prob.part2, t.right); }
-    else if(prob.targetPos==='left') { ren(prob.whole, t.top); t.left.innerText='?'; t.left.classList.add('question'); ren(prob.part2, t.right); }
-    else { ren(prob.whole, t.top); ren(prob.part1, t.left); t.right.innerText='?'; t.right.classList.add('question'); }
-});
-function bondIn(num) { if(isBondFinished || bondBuffer.length>=2) return; bondBuffer+=num; safeText('bond-display', bondBuffer); }
-function bondDel() { if(isBondFinished) return; bondBuffer = bondBuffer.slice(0, -1); safeText('bond-display', bondBuffer); }
-function bondSubmit() { if(isBondFinished||!bondBuffer) return; socket.emit('bondSubmit', bondBuffer); bondBuffer=""; safeText('bond-display', ""); }
-socket.on('bondCorrect', () => { safeText('bond-msg', '⭕ 정답!'); isBondFinished = true; });
-socket.on('bondWrong', () => { safeText('bond-msg', '❌ 오답! 다음 문제를 기다리세요.'); isBondFinished = true; });
-
-// --- [늑대를 찾아라] ---
-let wolfAnimals = [];
-let wolfGrid = { cols: 3, rows: 1 };
-const getWolfPositions = (count, cols, rows) => {
-    const stg = $('wolf-stage'); if(!stg) return [];
-    const w = stg.offsetWidth; const h = stg.offsetHeight;
-    const cellW = w / cols; const cellH = h / rows;
-    const minCell = Math.max(32, Math.min(cellW, cellH));
-    const size = Math.max(28, Math.min(82, minCell * 0.62));
-    const arr = [];
-    for(let i=0; i<count; i++) {
-        const col = i % cols, row = Math.floor(i / cols);
-        arr.push({ x: col * cellW + (cellW-size)/2, y: row * cellH + (cellH-size)/2, size });
-    }
-    return arr;
+const updownFeedback = {
+    UP: { text: '🔺 업', className: 'ud-up' },
+    DOWN: { text: '🔻 다운', className: 'ud-down' },
+    CORRECT: { text: '🎉 정답', className: 'ud-correct' }
 };
 
-socket.on('wolfStartRound', d => {
-    clearStatusBoard(); wolfLock = true;
-    const count = d.animalCount || 3;
-    wolfGrid = { cols: d.gridCols || Math.ceil(Math.sqrt(count)), rows: d.gridRows || Math.ceil(count / (d.gridCols || Math.ceil(Math.sqrt(count)))) };
-    const stg = $('wolf-stage'); if(stg) stg.innerHTML = '';
-    wolfAnimals = [];
-    wolfPositions = getWolfPositions(count, wolfGrid.cols, wolfGrid.rows);
-    const targets = new Set(Array.isArray(d.targets) ? d.targets : [d.target]);
-
-    for(let i=0; i<count; i++) {
-        const el = document.createElement('div'); el.className = 'animal'; el.id = 'animal'+i;
-        el.innerText = targets.has(i) ? '🐺' : '🐑'; el.onclick = () => wolfClick(i);
-        el.style.left = wolfPositions[i].x + 'px'; el.style.top = wolfPositions[i].y + 'px';
-        el.style.width = wolfPositions[i].size + 'px'; el.style.height = wolfPositions[i].size + 'px';
-        el.style.fontSize = Math.max(24, wolfPositions[i].size * 0.74) + 'px';
-        if(stg) stg.appendChild(el);
-        wolfAnimals.push({ el, type: targets.has(i) ? 'wolf' : 'sheep', pos: i, originalIdx: i });
-    }
-
-    safeText('wolf-msg', `[ROUND ${d.round}] 늑대 ${d.wolfCount}마리를 기억하세요!`);
-
-    setTimeout(() => {
-        wolfAnimals.forEach(a => { if(a.el) a.el.innerText = '🐑'; });
-        safeText('wolf-msg', '늑대가 양으로 변했습니다! 곧 섞입니다.');
-
-        setTimeout(() => {
-            safeText('wolf-msg', '모두 동시에 이동합니다...');
-            const speedMs = Math.max(180, 1050 - ((d.speed || 5) * 75));
-            let shuffleCount = 0;
-
-            function doShuffle() {
-                if (shuffleCount >= (d.shuffles || 15)) {
-                    safeText('wolf-msg', '늑대는 어디 있을까요? 클릭하세요!');
-                    wolfLock = false; return;
-                }
-                const mapping = Array.isArray(d.shuffleSteps?.[shuffleCount]) ? d.shuffleSteps[shuffleCount] : null;
-                if (!mapping) { wolfLock = false; return; }
-
-                // 모든 동물이 같은 순간에 하나씩 목표 칸으로 이동한다.
-                const nextPosByAnimal = wolfAnimals.map(a => mapping[a.pos] ?? a.pos);
-                wolfAnimals.forEach((a, idx) => {
-                    if(!a.el) return;
-                    const end = wolfPositions[nextPosByAnimal[idx]];
-                    a.el.style.transition = `left ${speedMs*0.88}ms cubic-bezier(.2,.8,.2,1), top ${speedMs*0.88}ms cubic-bezier(.2,.8,.2,1), transform ${speedMs*0.44}ms ease-in-out`;
-                    a.el.style.transform = 'scale(1.08)';
-                    a.el.style.left = end.x + 'px'; a.el.style.top = end.y + 'px';
-                });
-                setTimeout(() => {
-                    wolfAnimals.forEach((a, idx) => { a.pos = nextPosByAnimal[idx]; if(a.el) a.el.style.transform='scale(1)'; });
-                    shuffleCount++; doShuffle();
-                }, speedMs*0.9);
-            }
-            doShuffle();
-        }, 850);
-    }, 1200);
-});
-
-function wolfClick(idx) {
-    if(wolfLock || isAdmin) return;
-    const animal = wolfAnimals[idx];
-    if(!animal || !Number.isInteger(animal.pos)) return;
-    wolfLock = true;
-    // 섞인 뒤에는 처음 생성된 인덱스가 아니라 현재 화면상의 위치를 서버에 보내야 한다.
-    socket.emit('wolfSubmit', animal.pos);
+function showUpdownRange(max) {
+    updownMax = max;
+    safeText('updown-range', `1~${max} 사이의 수를 맞혀 보세요.`);
 }
-socket.on('wolfResult', d => {
-    const complete = !!d.complete;
-    if(complete) {
-        wolfAnimals.forEach(a => { if(a.el) { a.el.innerText = (a.type === 'wolf') ? '🐺' : '🐑'; } });
-        if(d.correct && d.foundCount >= d.wolfCount) safeText('wolf-msg', `⭕ 정답입니다! 늑대 ${d.wolfCount}마리를 모두 찾았어요!`);
-        else if(d.correct) safeText('wolf-msg', '❌ 앗! 양을 골랐어요!');
-        else safeText('wolf-msg', '❌ 앗! 양이네요! 늑대는 여기 있었습니다!');
-        wolfLock = true;
-    } else if(d.correct) {
-        safeText('wolf-msg', `⭕ 늑대 발견! ${d.foundCount}/${d.wolfCount}마리`);
-        wolfLock = false;
-    } else {
-        safeText('wolf-msg', '❌ 앗! 양이네요! 늑대는 여기 있었습니다!');
-        wolfLock = true;
-    }
+
+function showUpdownGuess(entry) {
+    const feedback = updownFeedback[entry.result];
+    const label = document.createElement('span');
+    label.className = feedback.className;
+    label.textContent = feedback.text;
+    $('updown-feedback').replaceChildren(label);
+    const row = document.createElement('div');
+    row.className = 'ud-hist-item';
+    const guess = document.createElement('span');
+    guess.textContent = entry.guess;
+    row.append(guess, label.cloneNode(true));
+    $('updown-history').prepend(row);
+}
+
+function startUpdown(data) {
+    if (!beginGameView('UPDOWN', data)) return;
+    updownBuffer = '';
+    updownLock = !!data.finished;
+    showUpdownRange(data.max);
+    safeText('updown-display', '?');
+    safeText('updown-feedback', '시작!');
+    $('updown-history').replaceChildren();
+    for (const guess of data.history || []) showUpdownGuess(guess);
+    if (isAdmin && data.answer !== null && data.answer !== undefined) safeText('admin-updown-answer-text', data.answer);
+}
+
+function showUpdownInvalid(max) {
+    updownBuffer = '';
+    updownLock = false;
+    safeText('updown-display', '0');
+    safeText('updown-feedback', `1~${max} 사이의 숫자를 입력하세요.`);
+}
+
+socket.on('updownStart', startUpdown);
+socket.on('updownResult', entry => {
+    showUpdownGuess(entry);
+    updownBuffer = '';
+    updownLock = entry.result === 'CORRECT';
+    safeText('updown-display', '0');
 });
+socket.on('updownInvalid', showUpdownInvalid);
+socket.on('updownAnswer', answer => safeText('admin-updown-answer-text', answer));
 
-// --- [깜빡 퀴즈] ---
-socket.on('missingStartRound', d => {
-    missingLock = true;
-    clearStatusBoard();
-    safeDisplay('missing-quiz-view', 'none'); safeDisplay('missing-stage-view', 'flex');
-    safeText('missing-msg', `[ROUND ${d.round}] 화면을 잘 보세요!`);
-    const dsp = $('missing-emoji-display'); if(dsp) dsp.innerText = '';
-    
-    let idx = 0;
-    const timer = setInterval(() => {
-        if(idx >= d.shownEmojis.length) {
-            clearInterval(timer); if(dsp) dsp.innerText = "";
-            setTimeout(() => {
-                safeDisplay('missing-stage-view', 'none'); safeDisplay('missing-quiz-view', 'flex');
-                safeText('missing-quiz-msg', '아까 나오지 않은 것은 몇 번일까요?');
-                if($('missing-options')) {
-                    $('missing-options').innerHTML = '';
-                    d.options.forEach((opt, i) => {
-                        const btn = document.createElement('div'); btn.className = 'option-btn';
-                        btn.innerHTML = `<div class="option-number">${i+1}</div><div class="option-emoji">${opt}</div>`;
-                        btn.onclick = () => { if(!missingLock && !isAdmin) { missingLock=true; socket.emit('missingSubmit', opt); } };
-                        $('missing-options').appendChild(btn);
-                    });
-                }
-                missingLock = false;
-            }, 500);
-            return;
-        }
-        if(dsp) {
-            dsp.innerText = d.shownEmojis[idx];
-            dsp.classList.remove('pop-effect'); void dsp.offsetWidth; dsp.classList.add('pop-effect');
-        }
-        idx++;
-    }, d.speed);
-});
-socket.on('missingResult', d => { if(d.correct) safeText('missing-quiz-msg', '⭕ 정답입니다! 훌륭해요!'); else safeText('missing-quiz-msg', '❌ 앗! 오답입니다!'); });
+function toggleAdminAnswer() {
+    const answer = $('admin-updown-answer-text');
+    answer.style.display = answer.style.display === 'none' ? 'block' : 'none';
+}
 
-// --- [기억력 게임] ---
-socket.on('memoryStartRound', d => {
-    memoryLock = true;
-    clearStatusBoard();
-    memoryTargetSequence = d.positions; memoryUserIndex = 0;
+function udIn(number) {
+    if (!canPlay() || updownLock || updownBuffer.length >= 5) return;
+    updownBuffer += number;
+    safeText('updown-display', Number(updownBuffer));
+}
 
-    safeDisplay('memory-timer-display', 'block');
-    safeText('memory-timer-display', '⏳ 남은 시간: 30초');
-    safeText('memory-msg', '3초간 하트 위치를 외우세요!');
-    
-    if(!isAdmin) safeDisplay('memory-replay-btn', 'none');
+function udDel() {
+    if (!canPlay() || updownLock) return;
+    updownBuffer = updownBuffer.slice(0, -1);
+    safeText('updown-display', updownBuffer || '0');
+}
 
-    const boxes = Array.from(document.querySelectorAll('.mem-box'));
-    boxes.forEach(b => { b.classList.remove('show-heart', 'active', 'incorrect', 'preview-white'); if(b.querySelector('.mem-heart')) b.querySelector('.mem-heart').innerText=''; });
-    
-    d.positions.forEach((pos, i) => { if(boxes[pos] && boxes[pos].querySelector('.mem-heart')) boxes[pos].querySelector('.mem-heart').innerText = d.emojis[i]; });
-    boxes.forEach(b => { b.classList.add('preview-white'); if(b.querySelector('.mem-heart') && b.querySelector('.mem-heart').innerText !== '') b.classList.add('show-heart'); });
+function udSubmit() {
+    if (!canPlay() || updownLock || !updownBuffer) return;
+    const guess = Number(updownBuffer);
+    if (guess < 1 || guess > updownMax) showUpdownInvalid(updownMax);
+    else if (sendPlay('updownSubmit', guess)) updownLock = true;
+}
 
-    setTimeout(() => {
-        boxes.forEach(b => b.classList.remove('show-heart', 'preview-white'));
-        safeText('memory-msg', '순서대로 박스를 클릭하세요!');
-        if(!isAdmin) safeDisplay('memory-replay-btn', 'block');
-        memoryLock = false;
+function startFiftyHintTimer() {
+    cancelDelay(fiftyHintTimer);
+    document.querySelectorAll('.fifty-cell.hint-blink').forEach(cell => cell.classList.remove('hint-blink'));
+    if (!canPlay() || fiftyTarget > 50) return;
+    fiftyHintTimer = afterDelay(() => {
+        const hint = [...document.querySelectorAll('.fifty-cell')].find(cell => Number(cell.textContent) === fiftyTarget);
+        hint?.classList.add('hint-blink');
     }, 3000);
-});
-
-socket.on('memoryTimeUpdate', time => { safeText('memory-timer-display', `⏳ 남은 시간: ${time}초`); });
-socket.on('memoryFeedback', d => { safeText('memory-msg', d.msg); if(d.type === 'finish') { memoryLock = true; safeDisplay('memory-replay-btn', 'none'); } });
-
-if($('memory-replay-btn')) {
-    $('memory-replay-btn').onclick = () => {
-        if(memoryLock || isAdmin) return;
-        memoryLock = true; $('memory-replay-btn').disabled = true;
-        socket.emit('memorySubmit', 'REPLAY');
-
-        const boxes = Array.from(document.querySelectorAll('.mem-box'));
-        boxes.forEach(b => { b.classList.add('preview-white'); if(b.querySelector('.mem-heart') && b.querySelector('.mem-heart').innerText !== '') b.classList.add('show-heart'); });
-        
-        setTimeout(() => {
-            boxes.forEach(b => b.classList.remove('show-heart', 'preview-white'));
-            memoryLock = false; $('memory-replay-btn').disabled = false;
-            safeText('memory-msg', '이어서 클릭하세요!');
-        }, 3000);
-    };
 }
 
-function memoryClick(idx) {
-    if(memoryLock || isAdmin) return;
-    const box = document.querySelector(`.mem-box[data-index="${idx}"]`);
-    if(!box || box.classList.contains('active')) return;
+function renderFiftyClock(startTime) {
+    const elapsed = Math.max(0, serverTime() - startTime) / 1000;
+    safeText('fifty-timer-display', `⏱️ ${elapsed.toFixed(2)}초`);
+    fiftyClockTimer = afterDelay(() => renderFiftyClock(startTime), 50);
+}
 
-    if(idx === memoryTargetSequence[memoryUserIndex]) {
-        box.classList.add('active', 'show-heart');
-        memoryUserIndex++;
-        socket.emit('memorySubmit', { type: 'SELECT', index: idx }); 
-        if(memoryUserIndex === memoryTargetSequence.length) { memoryLock = true; }
+function finishFifty(time) {
+    cancelDelay(fiftyHintTimer);
+    cancelDelay(fiftyClockTimer);
+    safeText('fifty-target', `기록: ${time}초`);
+    safeText('fifty-timer-display', `⏱️ ${time}초 (완료)`);
+}
+
+function setFiftyCell(cell, value) {
+    cell.textContent = value <= 50 ? value : '';
+    cell.classList.toggle('empty', value > 50);
+    cell.disabled = value > 50 || isAdmin;
+}
+
+function startFifty(data) {
+    if (!beginGameView('FIFTY', data)) return;
+    fiftyTarget = data.target;
+    fiftyPenalty = false;
+    const grid = $('fifty-grid');
+    grid.replaceChildren();
+    grid.classList.remove('blind');
+    const count = data.seed.length;
+    const color = `hsl(${Math.floor(Math.random() * 360)}, 60%, 50%)`;
+    safeText('fifty-target', fiftyTarget);
+
+    for (const initial of data.seed) {
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = 'fifty-cell';
+        cell.style.background = color;
+        const played = Math.max(0, Math.ceil((fiftyTarget - initial) / count));
+        setFiftyCell(cell, initial + played * count);
+        cell.addEventListener('click', () => {
+            if (!canPlay() || fiftyPenalty || fiftyTarget > 50) return;
+            const number = Number(cell.textContent);
+            if (number === fiftyTarget) {
+                if (!sendPlay('fiftyClick', number)) return;
+                fiftyTarget++;
+                safeText('fifty-target', fiftyTarget <= 50 ? fiftyTarget : '완주!');
+                setFiftyCell(cell, number + count);
+                startFiftyHintTimer();
+            } else {
+                fiftyPenalty = true;
+                grid.classList.add('blind');
+                afterDelay(() => {
+                    grid.classList.remove('blind');
+                    fiftyPenalty = false;
+                }, 500);
+            }
+        });
+        grid.appendChild(cell);
+    }
+    if (data.finishTime !== null) finishFifty(data.finishTime);
+    else {
+        renderFiftyClock(data.startTime);
+        startFiftyHintTimer();
+    }
+}
+
+socket.on('fiftyStart', startFifty);
+socket.on('fiftyFinish', finishFifty);
+
+function renderBondProblem(problem) {
+    const values = { top: problem.whole, left: problem.part1, right: problem.part2 };
+    for (const [position, value] of Object.entries(values)) {
+        const cell = $('bond-' + position);
+        const target = position === problem.targetPos;
+        cell.replaceChildren();
+        cell.classList.toggle('question', target && !problem.closed);
+        cell.classList.toggle('revealed', target && problem.closed);
+        cell.removeAttribute('aria-label');
+        if (value === null) cell.textContent = '?';
+        else if (problem.displayType === 'DOT') {
+            const dots = document.createElement('div');
+            dots.className = 'dots-container';
+            for (let index = 0; index < value; index++) {
+                const dot = document.createElement('span');
+                dot.className = 'dot';
+                dots.appendChild(dot);
+            }
+            cell.setAttribute('aria-label', `${value}개`);
+            cell.appendChild(dots);
+        } else cell.textContent = value;
+    }
+}
+
+function showBondStatus(status) {
+    if (isAdmin) safeText('bond-msg', round.closed ? '라운드 종료! 다음 문제를 시작할 수 있어요.' : '학생들의 답을 기다리는 중이에요.');
+    else if (status === 'correct') safeText('bond-msg', '⭕ 정답!');
+    else if (status === 'wrong') safeText('bond-msg', round.closed ? '❌ 오답. 아래 풀이를 확인해 보세요.' : '❌ 오답! 풀이가 공개될 때까지 기다리세요.');
+    else safeText('bond-msg', round.closed ? '풀이를 확인해 보세요.' : '빈칸에 들어갈 수를 찾아보세요.');
+}
+
+function showBondSolution(problem) {
+    renderBondProblem(problem);
+    const solution = `${problem.whole} = ${problem.part1} + ${problem.part2}`;
+    safeText('bond-solution', problem.displayType === 'DOT' ? `바둑돌을 세어 보세요. ${solution}` : solution);
+    safeDisplay('bond-solution', 'block');
+}
+
+function startBond(data) {
+    if (!beginGameView('BOND', data, true)) return;
+    bondBuffer = '';
+    isBondFinished = !!data.status || data.closed;
+    safeText('bond-display', '');
+    safeDisplay('bond-solution', 'none');
+    renderBondProblem(data);
+    showBondStatus(data.status);
+    if (data.closed) showBondSolution(data);
+}
+
+function bondIn(number) {
+    if (!canPlay() || !round || isBondFinished || bondBuffer.length >= 2) return;
+    bondBuffer += number;
+    safeText('bond-display', bondBuffer);
+}
+
+function bondDel() {
+    if (!canPlay() || isBondFinished) return;
+    bondBuffer = bondBuffer.slice(0, -1);
+    safeText('bond-display', bondBuffer);
+}
+
+function bondSubmit() {
+    if (!isBondFinished && bondBuffer && sendPlay('bondSubmit', Number(bondBuffer))) isBondFinished = true;
+}
+
+socket.on('bondNext', startBond);
+socket.on('bondFeedback', data => {
+    if (round?.roundId !== data.roundId) return;
+    round.status = data.status;
+    bondBuffer = '';
+    isBondFinished = true;
+    safeText('bond-display', '');
+    showBondStatus(data.status);
+});
+socket.on('bondRoundComplete', data => {
+    if (!finishRoundView(data)) return;
+    isBondFinished = true;
+    showBondStatus(round.status);
+    showBondSolution(data);
+});
+
+let wolfStepsApplied = 0;
+
+function placeWolfAnimal(animal, duration = 0) {
+    const { gridCols, gridRows } = round;
+    animal.element.style.transitionDuration = `${duration}ms`;
+    animal.element.style.left = `${((animal.position % gridCols + 0.5) / gridCols) * 100}%`;
+    animal.element.style.top = `${((Math.floor(animal.position / gridCols) + 0.5) / gridRows) * 100}%`;
+}
+
+function applyWolfSteps(count, duration = 0) {
+    while (wolfStepsApplied < count) {
+        const mapping = round.shuffleSteps[wolfStepsApplied++];
+        for (const animal of wolfAnimals) {
+            animal.position = mapping[animal.position];
+            placeWolfAnimal(animal, wolfStepsApplied === count ? duration : 0);
+        }
+    }
+}
+
+function showWolves(reveal) {
+    const found = round.found || [];
+    for (const animal of wolfAnimals) {
+        const alreadyFound = found.includes(animal.position);
+        animal.element.textContent = animal.isWolf && (reveal || alreadyFound) ? '🐺' : '🐑';
+        animal.element.disabled = wolfLock || isAdmin || alreadyFound;
+    }
+}
+
+function renderWolfStage() {
+    const elapsed = serverTime() - round.startedAt;
+    const count = round.shuffleSteps.length;
+    if (round.closed || round.status) {
+        applyWolfSteps(count);
+        wolfLock = true;
+        showWolves(true);
+        if (isAdmin) safeText('wolf-msg', '라운드 종료! 다음 라운드를 시작할 수 있어요.');
+        else if (round.status === 'correct') safeText('wolf-msg', `⭕ 정답입니다! 늑대 ${round.wolfCount}마리를 모두 찾았어요!`);
+        else if (round.status === 'wrong') safeText('wolf-msg', '❌ 늑대는 여기 있었어요!');
+        else safeText('wolf-msg', '라운드가 종료되었어요.');
+        return;
+    }
+    if (elapsed < round.rememberMs) {
+        showWolves(true);
+        safeText('wolf-msg', `[ROUND ${round.round}] 늑대 ${round.wolfCount}마리를 기억하세요!`);
+        afterDelay(renderWolfStage, round.rememberMs - elapsed);
+    } else if (elapsed < round.shuffleDelayMs) {
+        showWolves(false);
+        safeText('wolf-msg', '늑대가 양으로 변했습니다! 곧 섞입니다.');
+        afterDelay(renderWolfStage, round.shuffleDelayMs - elapsed);
+    } else if (serverTime() < round.readyAt) {
+        showWolves(false);
+        safeText('wolf-msg', '모두 동시에 이동합니다...');
+        const step = Math.floor((elapsed - round.shuffleDelayMs) / round.shuffleStepMs);
+        const remaining = round.shuffleDelayMs + (step + 1) * round.shuffleStepMs - elapsed;
+        applyWolfSteps(step);
+        applyWolfSteps(step + 1, remaining * 0.96);
+        afterDelay(renderWolfStage, remaining);
     } else {
-        memoryLock = true; box.classList.add('incorrect'); socket.emit('memorySubmit', { type: 'SELECT', index: idx });
-        setTimeout(() => { 
-            box.classList.remove('incorrect'); memoryUserIndex = 0;
-            const boxes = Array.from(document.querySelectorAll('.mem-box'));
-            boxes.forEach(b => b.classList.remove('active', 'show-heart'));
-            memoryLock = false;
+        applyWolfSteps(count);
+        wolfLock = false;
+        showWolves(false);
+        safeText('wolf-msg', round.found.length ? `⭕ 늑대 발견! ${round.found.length}/${round.wolfCount}마리` : '늑대는 어디 있을까요? 클릭하세요!');
+    }
+}
+
+function startWolf(data) {
+    if (!beginGameView('WOLF', data, true)) return;
+    const stage = $('wolf-stage');
+    stage.replaceChildren();
+    const size = Math.max(28, Math.min(82, Math.min(stage.clientWidth / data.gridCols, stage.clientHeight / data.gridRows) * 0.62));
+    wolfLock = true;
+    wolfStepsApplied = 0;
+    wolfAnimals = [];
+    for (let index = 0; index < data.animalCount; index++) {
+        const element = document.createElement('button');
+        element.type = 'button';
+        element.className = 'animal';
+        element.id = 'animal' + index;
+        element.style.width = element.style.height = size + 'px';
+        element.style.fontSize = Math.max(20, size * 0.74) + 'px';
+        const animal = { element, position: index, isWolf: data.targets.includes(index) };
+        placeWolfAnimal(animal);
+        element.addEventListener('click', () => {
+            if (!wolfLock && !round.found.includes(animal.position) && sendPlay('wolfSubmit', animal.position)) {
+                wolfLock = true;
+                showWolves(false);
+            }
+        });
+        stage.appendChild(element);
+        wolfAnimals.push(animal);
+    }
+    renderWolfStage();
+}
+
+socket.on('wolfStartRound', startWolf);
+socket.on('wolfResult', data => {
+    if (round?.roundId !== data.roundId) return;
+    round.found = data.found;
+    if (data.complete) round.status = data.correct ? 'correct' : 'wrong';
+    renderWolfStage();
+});
+socket.on('wolfRoundComplete', data => {
+    if (finishRoundView(data)) renderWolfStage();
+});
+
+function showMissingOptions() {
+    safeDisplay('missing-stage-view', 'none');
+    safeDisplay('missing-quiz-view', 'flex');
+    const options = $('missing-options');
+    if (!options.hasChildNodes()) {
+        round.options.forEach((option, index) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'option-btn';
+            button.dataset.choice = option;
+            const number = document.createElement('span');
+            number.className = 'option-number';
+            number.textContent = index + 1;
+            const emoji = document.createElement('span');
+            emoji.className = 'option-emoji';
+            emoji.textContent = option;
+            button.append(number, emoji);
+            button.addEventListener('click', () => {
+                if (!missingLock && sendPlay('missingSubmit', option)) {
+                    missingLock = true;
+                    showMissingOptions();
+                }
+            });
+            options.appendChild(button);
+        });
+    }
+    for (const button of options.children) {
+        button.disabled = isAdmin || missingLock || round.closed;
+        button.classList.toggle('correct-option', round.closed && button.dataset.choice === round.target);
+    }
+    if (round.closed) safeText('missing-quiz-msg', `라운드 종료! 정답은 ${round.target}입니다.`);
+    else if (round.status) safeText('missing-quiz-msg', round.status === 'correct' ? '⭕ 정답입니다!' : '❌ 오답입니다.');
+    else safeText('missing-quiz-msg', '아까 나오지 않은 것은 몇 번일까요?');
+}
+
+function renderMissingStage() {
+    const now = serverTime();
+    if (round.closed || now >= round.readyAt) {
+        missingLock = round.closed || !!round.status;
+        showMissingOptions();
+        return;
+    }
+    const elapsed = now - round.startedAt;
+    const frame = Math.floor(elapsed / round.speed);
+    const display = $('missing-emoji-display');
+    display.textContent = round.shownEmojis[frame - 1] || '';
+    display.classList.remove('pop-effect');
+    if (display.textContent) {
+        void display.offsetWidth;
+        display.classList.add('pop-effect');
+    }
+    afterDelay(renderMissingStage, Math.min(round.readyAt - now, (frame + 1) * round.speed - elapsed));
+}
+
+function startMissing(data) {
+    if (!beginGameView('MISSING', data, true)) return;
+    missingLock = true;
+    $('missing-options').replaceChildren();
+    safeDisplay('missing-stage-view', 'flex');
+    safeDisplay('missing-quiz-view', 'none');
+    safeText('missing-msg', `[ROUND ${data.round}] 화면을 잘 보세요!`);
+    renderMissingStage();
+}
+
+socket.on('missingStartRound', startMissing);
+socket.on('missingResult', data => {
+    if (round?.roundId !== data.roundId) return;
+    round.status = data.correct ? 'correct' : 'wrong';
+    missingLock = true;
+    if (serverTime() >= round.readyAt) showMissingOptions();
+});
+socket.on('missingRoundComplete', data => {
+    if (!finishRoundView(data)) return;
+    round.target = data.target;
+    renderMissingStage();
+});
+
+const memoryBoxes = [...document.querySelectorAll('.mem-box')];
+
+function renderMemoryBoxes(preview) {
+    memoryBoxes.forEach((box, index) => {
+        const position = round.positions.indexOf(index);
+        const found = position >= 0 && position < round.index;
+        box.querySelector('.mem-heart').textContent = position >= 0 ? round.emojis[position] : '';
+        box.classList.toggle('active', found);
+        box.classList.toggle('preview-white', preview);
+        box.classList.toggle('show-heart', found || (preview && position >= 0));
+    });
+}
+
+function stopMemoryPreview() {
+    memoryBoxes.forEach(box => {
+        box.classList.remove('preview-white', 'incorrect');
+        if (!box.classList.contains('active')) box.classList.remove('show-heart');
+    });
+}
+
+function updateMemoryPreview() {
+    cancelDelay(memoryPreviewTimer);
+    const now = serverTime();
+    const previewUntil = Math.max(round.readyAt, round.replayUntil);
+    const preview = !round.closed && !round.finished && now < previewUntil;
+    memoryLock = preview || round.closed || round.finished || now >= round.endsAt;
+    renderMemoryBoxes(preview);
+    safeDisplay('memory-replay-btn', !isAdmin && !memoryLock ? 'block' : 'none');
+    if (preview) {
+        safeText('memory-msg', now < round.readyAt ? '3초간 하트 위치를 외우세요!' : '다시보기 (-50점)');
+        memoryPreviewTimer = afterDelay(updateMemoryPreview, previewUntil - now);
+    } else if (round.finished || round.closed) {
+        safeText('memory-msg', round.message || (round.status === '시간초과' ? '⏳ 시간이 끝났어요.' : (round.finished && round.index === round.positions.length ? '통과! 모든 칸을 골랐어요.' : '라운드가 종료되었어요.')));
+    } else {
+        safeText('memory-msg', '순서대로 박스를 클릭하세요!');
+    }
+}
+
+function renderMemoryTime() {
+    const remaining = Math.max(0, round.endsAt - serverTime());
+    const seconds = Math.ceil(remaining / 1000);
+    safeText('memory-timer-display', `⏳ 남은 시간: ${seconds}초`);
+    if (!round.closed && seconds > 0) afterDelay(renderMemoryTime, remaining - (seconds - 1) * 1000);
+}
+
+function startMemory(data) {
+    if (!beginGameView('MEMORY', data, true)) return;
+    stopMemoryPreview();
+    safeText('memory-target-display', '외울 순서: ' + data.emojis.join(' ➔ '));
+    safeDisplay('memory-timer-display', 'block');
+    updateMemoryPreview();
+    renderMemoryTime();
+}
+
+function memoryClick(index) {
+    if (memoryLock || memoryBoxes[index].classList.contains('active') || serverTime() >= round.endsAt) return;
+    if (sendPlay('memorySubmit', { type: 'SELECT', index })) memoryLock = true;
+}
+
+$('memory-replay-btn').addEventListener('click', () => {
+    if (memoryLock || serverTime() >= round.endsAt) return;
+    if (sendPlay('memorySubmit', 'REPLAY')) memoryLock = true;
+});
+
+socket.on('memoryStartRound', startMemory);
+socket.on('memoryFeedback', data => {
+    if (round?.roundId !== data.roundId) return;
+    Object.assign(round, { index: data.index, replayUntil: data.replayUntil, finished: data.finished, message: data.message });
+    updateMemoryPreview();
+    safeText('memory-msg', data.message);
+    if (data.type === 'wrong') {
+        memoryLock = true;
+        const box = memoryBoxes[data.selected];
+        box.classList.add('incorrect');
+        afterDelay(() => {
+            box.classList.remove('incorrect');
+            updateMemoryPreview();
         }, 1000);
     }
-}
+});
+socket.on('memoryRoundComplete', data => {
+    if (!finishRoundView(data)) return;
+    stopMemoryPreview();
+    if (!round.finished) round.message = data.unfinishedStatus === '시간초과' ? '⏳ 시간이 끝났어요.' : '라운드가 종료되었어요.';
+    if (isAdmin) round.message = '라운드 종료! 다음 라운드를 시작할 수 있어요.';
+    updateMemoryPreview();
+    if (data.unfinishedStatus === '시간초과') renderMemoryTime();
+});
+
 
 const sudokuDifficultyNames = { EASY: '초급', MEDIUM: '중급', HARD: '고급' };
 
 function startSudoku(data) {
     if (!data || !Array.isArray(data.puzzle) || !data.config) return;
+    if (!beginGameView('SUDOKU', data)) return;
     sudokuPuzzle = data.puzzle.map(row => row.slice());
     sudokuBoard = Array.isArray(data.board) && data.board.length === data.config.size ? data.board.map(row => row.slice()) : data.puzzle.map(row => row.slice());
     sudokuConfig = data.config;
-    sudokuSelected = null; sudokuFinished = false;
+    sudokuSelected = null; sudokuFinished = data.finished;
     const grid = $('sudoku-grid'); const keypad = $('sudoku-keypad');
     if (!grid || !keypad) return;
     grid.replaceChildren(); keypad.replaceChildren();
@@ -782,6 +1126,7 @@ function startSudoku(data) {
     grid.style.setProperty('--sudoku-box-cols', sudokuConfig.boxCols);
     keypad.style.setProperty('--sudoku-size', sudokuConfig.size);
     grid.className = `sudoku-size-${sudokuConfig.size}`;
+    keypad.className = grid.className;
     for (let r = 0; r < sudokuConfig.size; r++) for (let c = 0; c < sudokuConfig.size; c++) {
         const cell = document.createElement('button');
         cell.type = 'button'; cell.className = 'sudoku-cell'; cell.dataset.row = r; cell.dataset.col = c;
@@ -797,7 +1142,8 @@ function startSudoku(data) {
     }
     const typeName = `${sudokuConfig.boxCols}×${sudokuConfig.boxRows} 블록 · ${sudokuConfig.size}×${sudokuConfig.size}`;
     safeText('sudoku-info', `${typeName} · ${sudokuDifficultyNames[sudokuConfig.difficulty] || '초급'}`);
-    safeText('sudoku-feedback', isAdmin ? '학생들과 같은 문제를 보고 있습니다.' : '빈칸을 선택하고 숫자를 눌러보세요.');
+    safeText('sudoku-feedback', isAdmin ? '학생들과 같은 문제를 보고 있습니다.' :
+        (sudokuFinished ? `완성! ${data.time.toFixed(2)}초` : '빈칸을 선택하고 숫자를 눌러보세요.'));
     safeDisplay('sudoku-keypad', isAdmin ? 'none' : 'grid');
     safeDisplay('sudoku-erase-btn', isAdmin ? 'none' : 'inline-block');
     safeDisplay('sudoku-submit-btn', isAdmin ? 'none' : 'inline-block');
@@ -805,17 +1151,17 @@ function startSudoku(data) {
 }
 
 function sudokuSelect(row, col) {
-    if (isAdmin || sudokuFinished || sudokuPuzzle[row]?.[col]) return;
+    if (!canPlay() || sudokuFinished || sudokuPuzzle[row]?.[col]) return;
     sudokuSelected = { row, col }; renderSudoku();
 }
 
 function sudokuSetValue(value) {
-    if (isAdmin || sudokuFinished || !sudokuSelected || !sudokuConfig) return;
+    if (!canPlay() || sudokuFinished || !sudokuSelected || !sudokuConfig) return;
     const { row, col } = sudokuSelected;
     if (sudokuPuzzle[row][col]) return;
     sudokuBoard[row][col] = Number(value) || 0;
     renderSudoku();
-    socket.emit('sudokuProgress', sudokuBoard);
+    sendPlay('sudokuProgress', sudokuBoard);
 }
 
 function sudokuConflicts(row, col, value) {
@@ -843,9 +1189,9 @@ function renderSudoku() {
 }
 
 function sudokuSubmit() {
-    if (isAdmin || sudokuFinished || !sudokuConfig) return;
+    if (!canPlay() || sudokuFinished || !sudokuConfig) return;
     if (sudokuBoard.some(row => row.some(value => !value))) { safeText('sudoku-feedback', '아직 빈칸이 남아 있어요.'); return; }
-    socket.emit('sudokuSubmit', sudokuBoard);
+    sendPlay('sudokuSubmit', sudokuBoard);
 }
 
 socket.on('sudokuStart', data => startSudoku(data));
@@ -853,3 +1199,5 @@ socket.on('sudokuFeedback', data => {
     safeText('sudoku-feedback', data?.message || '');
     if (data?.correct) { sudokuFinished = true; sudokuSelected = null; renderSudoku(); }
 });
+
+cardGames.bind();
