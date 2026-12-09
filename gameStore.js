@@ -37,8 +37,8 @@ module.exports = {
         pictureMatchSeconds: 10,
         pictureMatchAdvanceMode: 'AUTO',
         assembly: {
-            TILE_PUZZLE: { rounds: 5, seconds: 60, advanceMode: 'AUTO', pieceCount: 5 },
-            CUP_ORDER: { rounds: 5, seconds: 25, advanceMode: 'AUTO', direction: 'MIX' }
+            TILE_PUZZLE: { rounds: 5, seconds: 60, advanceMode: 'AUTO', pieceCount: 3 },
+            CUP_ORDER: { rounds: 5, seconds: 25, advanceMode: 'AUTO' }
         }
     },
 

@@ -1,7 +1,12 @@
 const shuffled = require('./shuffle');
 
 const COLORS = [0, 1, 2, 3, 4];
-const SCENES = { ROW: ['train', 'flags', 'boats'], STACK: ['tower', 'lanterns', 'planets'] };
+const GRID_SIDE = 5;
+const FAMILIES = [
+    { scene: 'train', columns: [[1, 1, 1, 1, 1]] },
+    { scene: 'animals', columns: [[5]] },
+    { scene: 'people', columns: [[2, 3], [3, 2], [3, 1, 1], [1, 3, 1], [1, 1, 3], [2, 2, 1], [2, 1, 2], [1, 2, 2]] }
+];
 
 function permutations(colors) {
     if (!colors.length) return [[]];
@@ -10,18 +15,46 @@ function permutations(colors) {
 
 const ORDERS = permutations(COLORS);
 
-function makeDeck({ rounds, direction }) {
-    const directions = direction === 'MIX' ? ['ROW', 'STACK'] : [direction];
-    const deck = shuffled(directions.flatMap(layout => ORDERS.map(order => ({ layout, order }))));
-    return deck.slice(0, rounds).map((solution, index) => {
-        const scenes = SCENES[solution.layout];
-        return { prompt: { ...solution, scene: scenes[index % scenes.length] }, solution };
+function cardPool({ scene, columns }) {
+    const cards = columns.flatMap(heights => {
+        const floor = Math.max(...heights) - 1;
+        const cells = heights.flatMap((height, x) => Array.from({ length: height }, (_, level) => [x, floor - level]));
+        return ORDERS.map(order => {
+            const positions = COLORS.map(color => cells[order.indexOf(color)]);
+            return { prompt: { positions, scene }, solution: positions };
+        });
     });
+    return shuffled(cards);
+}
+
+function makeDeck({ rounds }) {
+    const pools = shuffled(FAMILIES).map(cardPool);
+    const deck = [];
+    while (deck.length < rounds) {
+        const available = pools.filter(pool => pool.length);
+        if (!available.length) break;
+        for (const pool of available) {
+            if (deck.length >= rounds) break;
+            deck.push(pool.pop());
+        }
+    }
+    return deck;
 }
 
 function isSolution(prompt, placement) {
-    return !!placement && placement.layout === prompt.layout && Array.isArray(placement.order) &&
-        placement.order.length === COLORS.length && prompt.order.every((color, index) => placement.order[index] === color);
+    if (!Array.isArray(placement) || placement.length !== COLORS.length) return false;
+    const seen = new Set();
+    for (const cell of placement) {
+        if (!Array.isArray(cell) || cell.length !== 2 ||
+            !cell.every(axis => Number.isInteger(axis) && axis >= 0 && axis < GRID_SIDE)) return false;
+        const key = cell.join(',');
+        if (seen.has(key)) return false;
+        seen.add(key);
+    }
+    // The picture fixes each color's offset, while the player chooses the pattern's origin.
+    const dx = placement[0][0] - prompt.positions[0][0];
+    const dy = placement[0][1] - prompt.positions[0][1];
+    return prompt.positions.every(([x, y], color) => placement[color][0] === x + dx && placement[color][1] === y + dy);
 }
 
 module.exports = { makeDeck, isSolution };

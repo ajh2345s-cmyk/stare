@@ -264,6 +264,7 @@ function updateUI() {
     const hasRounds = roundGames.includes(game);
     const manualCardRounds = cardRoundGames.includes(game) && round?.advanceMode === 'MANUAL';
     document.body.classList.toggle('student-view', !!myId && !isAdmin);
+    document.body.classList.toggle('assembly-view', game === 'TILE_PUZZLE' || game === 'CUP_ORDER');
     let stuCount = Object.values(players).filter(p => !p.isAdmin).length;
     let onlineCount = Object.values(players).filter(p => !p.isAdmin && p.connected !== false).length;
     safeText('game-title-badge', (gameTitleMap[mode] || "수학 놀이 도구") + ` (${stuCount}명)`);

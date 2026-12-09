@@ -369,8 +369,7 @@ io.on('connection', (socket) => {
         else if (field === 'seconds') settings.seconds = mode === 'TILE_PUZZLE' ?
             clampInt(value, 10, 180, settings.seconds) : clampInt(value, 5, 120, settings.seconds);
         else if (field === 'advanceMode' && ['AUTO', 'MANUAL'].includes(value)) settings.advanceMode = value;
-        else if (field === 'pieceCount' && mode === 'TILE_PUZZLE') settings.pieceCount = clampInt(value, 3, 5, settings.pieceCount);
-        else if (field === 'direction' && mode === 'CUP_ORDER' && ['MIX', 'ROW', 'STACK'].includes(value)) settings.direction = value;
+        else if (field === 'pieceCount' && mode === 'TILE_PUZZLE') settings.pieceCount = clampInt(value, 2, 4, settings.pieceCount);
         else return;
         broadcastSettings();
     });
