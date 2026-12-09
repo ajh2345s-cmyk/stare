@@ -1,7 +1,10 @@
 function makeCupBoard(work, prompt, actions) {
     const { colors, marks, node, attachDrag } = assemblyInput;
     const side = 5;
-    const sceneTitles = { train: '알록달록 기차', animals: '숲속 친구들', people: '축제 무대' };
+    const sceneTitles = {
+        train: '알록달록 기차', animals: '숲속 친구들', people: '축제 무대',
+        garden: '꽃 정원', sea: '바닷속 친구들', robots: '우주 로봇'
+    };
     const stage = work.querySelector('.cup-stage');
     const card = work.querySelector('.cup-card');
     const clue = work.querySelector('.cup-clue');
@@ -13,10 +16,13 @@ function makeCupBoard(work, prompt, actions) {
     let preview = null;
 
     card.dataset.scene = prompt.scene;
-    stage.dataset.scene = prompt.scene;
+    if (['garden', 'sea', 'robots'].includes(prompt.scene)) card.dataset.art = 'extra';
+    const columns = Math.max(...prompt.positions.map(([x]) => x)) + 1;
+    const rows = Math.max(...prompt.positions.map(([, y]) => y)) + 1;
+    stage.dataset.layout = rows === 1 ? 'row' : columns === 1 ? 'stack' : 'mixed';
     work.querySelector('.cup-card-title').textContent = sceneTitles[prompt.scene];
-    clue.style.setProperty('--clue-columns', Math.max(...prompt.positions.map(([x]) => x)) + 1);
-    clue.style.setProperty('--clue-rows', Math.max(...prompt.positions.map(([, y]) => y)) + 1);
+    clue.style.setProperty('--clue-columns', columns);
+    clue.style.setProperty('--clue-rows', rows);
     prompt.positions.forEach(([x, y], color) => {
         const figure = node('div', 'cup-clue-figure', colors[color] + ' · ' + (y + 1) + '행 ' + (x + 1) + '열');
         figure.dataset.tint = color;

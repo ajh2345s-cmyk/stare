@@ -19,7 +19,24 @@ const tileGeometry = (() => {
 
     const key = (x, y) => `${x},${y}`;
 
-    return { normalize, orient, placedCells, key };
+    function isSolution(panel, placements) {
+        const { pieces, required, mask, width, height } = panel;
+        if (!Array.isArray(placements) || placements.length !== pieces.length) return false;
+        if (placements.some((pose, index) => pose !== null && !required.includes(index))) return false;
+        const remaining = new Set(mask.map(([x, y]) => key(x, y)));
+        for (const index of required) {
+            const pose = placements[index];
+            if (!pose || !Number.isInteger(pose.x) || !Number.isInteger(pose.y) || pose.x < 0 || pose.x >= width ||
+                pose.y < 0 || pose.y >= height || !Number.isInteger(pose.turns) || pose.turns < 0 || pose.turns > 3 ||
+                typeof pose.flipped !== 'boolean') return false;
+            for (const [x, y] of placedCells(pieces[index], pose)) {
+                if (!remaining.delete(key(x, y))) return false;
+            }
+        }
+        return remaining.size === 0;
+    }
+
+    return { normalize, orient, placedCells, key, isSolution };
 })();
 
 if (typeof module !== 'undefined') module.exports = tileGeometry;

@@ -1,5 +1,5 @@
 function makeTileBoard(work, prompt, actions) {
-    const { orient, placedCells, key } = tileGeometry;
+    const { orient, placedCells, key, isSolution } = tileGeometry;
     const { colors, node, attachDrag } = assemblyInput;
     const { pieces, required, width, height, mask, scene } = prompt;
     const stage = work.querySelector('.tile-stage');
@@ -12,6 +12,10 @@ function makeTileBoard(work, prompt, actions) {
     const rotate = controls.querySelector('.tile-turn');
     const flip = controls.querySelector('.tile-flip');
     const allowed = new Set(mask.map(([x, y]) => key(x, y)));
+    const needed = new Set(required);
+    const snapReach = 0.64;
+    const pieceHint = '카드 위에 표시된 조각을 골라요.';
+    const placementHint = '빈칸의 모양에 맞춰 다시 놓아 보세요.';
     const cells = new Map();
     const shapes = new Map();
     const initial = () => ({ turns: 0, flipped: false, pose: null, loose: null });
@@ -43,7 +47,7 @@ function makeTileBoard(work, prompt, actions) {
             points.push((vertex[0] / columns * 100) + '% ' + (vertex[1] / rows * 100) + '%');
             vertex = edges.get(key(...vertex));
         }
-        const result = { columns, rows, anchor: oriented[0], outline: 'polygon(' + points.join(',') + ')' };
+        const result = { columns, rows, cells: oriented, anchor: oriented[0], outline: 'polygon(' + points.join(',') + ')' };
         shapes.set(shapeKey, result);
         return result;
     }
@@ -80,9 +84,13 @@ function makeTileBoard(work, prompt, actions) {
             cell.dataset.cell = id;
             cell.addEventListener('click', () => {
                 if (selected === null || !actions.enabled()) return;
+                if (!needed.has(selected)) {
+                    actions.announce(pieceHint);
+                    return;
+                }
                 const pose = { x, y, turns: items[selected].turns, flipped: items[selected].flipped };
                 if (fits(selected, pose)) snap(selected, pose);
-                else actions.announce('조각을 조금 옮기거나 돌려 보세요.');
+                else actions.announce(placementHint);
             });
             cells.set(id, cell);
             panel.appendChild(cell);
@@ -94,7 +102,7 @@ function makeTileBoard(work, prompt, actions) {
         const figure = figureFor(index);
         figure.classList.add('rack-piece');
         button.dataset.rack = index;
-        button.toggleAttribute('data-needed', required.includes(index));
+        button.toggleAttribute('data-needed', needed.has(index));
         button.appendChild(figure);
         button.addEventListener('click', () => {
             if (!actions.enabled()) return;
@@ -130,8 +138,7 @@ function makeTileBoard(work, prompt, actions) {
         return { table: tableRect, grid, unit: grid.width / width };
     }
 
-    function frameAt(index, layout) {
-        const item = items[index];
+    function frameAt(index, layout, item = items[index]) {
         if (!item.pose && !item.loose) return null;
         const shape = geometry(index, item);
         const w = layout.unit * shape.columns;
@@ -151,6 +158,7 @@ function makeTileBoard(work, prompt, actions) {
     }
 
     function fits(index, pose) {
+        if (!needed.has(index)) return false;
         const taken = new Set();
         items.forEach((item, other) => {
             if (other === index || !item.pose) return;
@@ -163,13 +171,30 @@ function makeTileBoard(work, prompt, actions) {
     }
 
     function nearbyPose(index, state, layout, left, top) {
+        if (!needed.has(index)) return null;
         const [anchorX, anchorY] = geometry(index, state).anchor;
         const offsetX = (left - layout.grid.left) / layout.unit;
         const offsetY = (top - layout.grid.top) / layout.unit;
-        const x = Math.round(offsetX) + anchorX;
-        const y = Math.round(offsetY) + anchorY;
-        const pose = { x, y, turns: state.turns, flipped: state.flipped };
-        return fits(index, pose) ? pose : null;
+        let nearest = null;
+        let distance = Infinity;
+        for (let y = Math.ceil(offsetY - snapReach); y <= Math.floor(offsetY + snapReach); y++) {
+            for (let x = Math.ceil(offsetX - snapReach); x <= Math.floor(offsetX + snapReach); x++) {
+                const delta = Math.hypot(x - offsetX, y - offsetY);
+                const pose = { x: x + anchorX, y: y + anchorY, turns: state.turns, flipped: state.flipped };
+                if (delta < distance && fits(index, pose)) {
+                    nearest = pose;
+                    distance = delta;
+                }
+            }
+        }
+        return nearest;
+    }
+
+    function coversCutout(index, item, frame, layout) {
+        const offsetX = (frame.left - layout.grid.left) / layout.unit;
+        const offsetY = (frame.top - layout.grid.top) / layout.unit;
+        return geometry(index, item).cells.some(([x, y]) => mask.some(([cx, cy]) =>
+            Math.abs(offsetX + x - cx) < 0.99 && Math.abs(offsetY + y - cy) < 0.99));
     }
 
     function snap(index, pose) {
@@ -197,7 +222,12 @@ function makeTileBoard(work, prompt, actions) {
         layer.style.setProperty('--poly-unit', layout.unit + 'px');
         items.forEach((item, index) => {
             const shape = geometry(index, item);
-            const point = frameAt(index, layout);
+            let point = frameAt(index, layout);
+            // A resize or an older draft can move a loose piece over the white cells.
+            if (point && item.loose && coversCutout(index, item, point, layout)) {
+                item.loose = null;
+                point = null;
+            }
             const rackNode = trayPieces[index];
             const tableNode = tablePieces[index];
             rackNode.button.disabled = !interactive;
@@ -248,17 +278,25 @@ function makeTileBoard(work, prompt, actions) {
         const current = frameAt(index, layout);
         const item = items[index];
         const next = change(item);
+        let returned = false;
         if (!current || !item.pose) {
             items[index] = next;
+            const turned = frameAt(index, layout, next);
+            if (turned && next.loose && coversCutout(index, next, turned, layout)) {
+                next.loose = null;
+                returned = true;
+            }
         } else {
             const middleX = current.left + current.width / 2;
             const middleY = current.top + current.height / 2;
             const shape = geometry(index, next);
             const pose = nearbyPose(index, next, layout, middleX - shape.columns * layout.unit / 2,
                 middleY - shape.rows * layout.unit / 2);
-            items[index] = { ...next, pose, loose: pose ? null : looseAt(middleX, middleY, layout) };
+            items[index] = { ...next, pose, loose: null };
+            returned = !pose;
         }
         actions.changed();
+        if (returned) actions.announce('돌린 조각을 보관대에서 다시 놓아 보세요.');
     }
 
     rotate.addEventListener('click', () => transform(item => ({ ...item, turns: (item.turns + 1) % 4 })));
@@ -331,8 +369,10 @@ function makeTileBoard(work, prompt, actions) {
             const position = dragFrame(item, event);
             ghost.style.setProperty('--poly-unit', position.layout.unit + 'px');
             const pose = nearbyPose(item.index, items[item.index], position.layout, position.left, position.top);
-            ghost.style.left = position.left + 'px';
-            ghost.style.top = position.top + 'px';
+            const { grid, unit } = position.layout;
+            const [anchorX, anchorY] = geometry(item.index, items[item.index]).anchor;
+            ghost.style.left = (pose ? grid.left + (pose.x - anchorX) * unit : position.left) + 'px';
+            ghost.style.top = (pose ? grid.top + (pose.y - anchorY) * unit : position.top) + 'px';
             clearPreview();
             if (!pose) return;
             preview = placedCells(pieces[item.index], pose).map(coordinate => cells.get(key(...coordinate)));
@@ -352,9 +392,15 @@ function makeTileBoard(work, prompt, actions) {
                 snap(item.index, pose);
                 return;
             }
-            items[item.index] = { ...items[item.index], pose: null,
+            const state = { ...items[item.index], pose: null,
                 loose: looseAt(left + position.width / 2, top + position.height / 2, layout) };
             selected = item.index;
+            if (coversCutout(item.index, state, frameAt(item.index, layout, state), layout)) {
+                actions.paint();
+                actions.announce(needed.has(item.index) ? placementHint : pieceHint);
+                return;
+            }
+            items[item.index] = state;
             actions.changed();
         },
         clearPreview() {
@@ -363,10 +409,6 @@ function makeTileBoard(work, prompt, actions) {
         }
     });
 
-    return {
-        load, restoreDraft, paint,
-        value: () => items.map(item => item.pose),
-        draft: () => items,
-        complete: () => items.every((item, index) => !!item.pose === required.includes(index))
-    };
+    const value = () => items.map(item => item.pose);
+    return { load, restoreDraft, paint, value, draft: () => items, complete: () => isSolution(prompt, value()) };
 }

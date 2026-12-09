@@ -1,6 +1,6 @@
 const assemblyGames = (() => {
     const draftKey = 'classroomAssemblyBoard';
-    const artwork = { TILE_PUZZLE: 'puzzle-landscapes.webp', CUP_ORDER: 'cup-characters.webp' };
+    const artwork = { TILE_PUZZLE: ['puzzle-landscapes.webp'], CUP_ORDER: ['cup-characters.webp', 'cup-characters-extra.webp'] };
     const preloaded = new Set();
     let view = null;
     let board = null;
@@ -138,8 +138,8 @@ const assemblyGames = (() => {
     }
 
     function configure(settings) {
-        const file = artwork[currentMode()];
-        if (file && !preloaded.has(file)) {
+        for (const file of artwork[currentMode()] ?? []) {
+            if (preloaded.has(file)) continue;
             const preload = document.createElement('link');
             preload.rel = 'preload';
             preload.as = 'image';

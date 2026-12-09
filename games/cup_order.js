@@ -3,9 +3,9 @@ const shuffled = require('./shuffle');
 const COLORS = [0, 1, 2, 3, 4];
 const GRID_SIDE = 5;
 const FAMILIES = [
-    { scene: 'train', columns: [[1, 1, 1, 1, 1]] },
-    { scene: 'animals', columns: [[5]] },
-    { scene: 'people', columns: [[2, 3], [3, 2], [3, 1, 1], [1, 3, 1], [1, 1, 3], [2, 2, 1], [2, 1, 2], [1, 2, 2]] }
+    { scenes: ['train', 'garden'], columns: [[1, 1, 1, 1, 1]] },
+    { scenes: ['animals', 'sea'], columns: [[5]] },
+    { scenes: ['people', 'robots'], columns: [[2, 3], [3, 2], [3, 1, 1], [1, 3, 1], [1, 1, 3], [2, 2, 1], [2, 1, 2], [1, 2, 2]] }
 ];
 
 function permutations(colors) {
@@ -15,27 +15,27 @@ function permutations(colors) {
 
 const ORDERS = permutations(COLORS);
 
-function cardPool({ scene, columns }) {
+function cardPool({ scenes, columns }) {
     const cards = columns.flatMap(heights => {
         const floor = Math.max(...heights) - 1;
         const cells = heights.flatMap((height, x) => Array.from({ length: height }, (_, level) => [x, floor - level]));
-        return ORDERS.map(order => {
-            const positions = COLORS.map(color => cells[order.indexOf(color)]);
-            return { prompt: { positions, scene }, solution: positions };
-        });
+        return ORDERS.map(order => COLORS.map(color => cells[order.indexOf(color)]));
     });
-    return shuffled(cards);
+    return { cards: shuffled(cards), scenes: shuffled(scenes), nextScene: 0 };
 }
 
 function makeDeck({ rounds }) {
     const pools = shuffled(FAMILIES).map(cardPool);
     const deck = [];
     while (deck.length < rounds) {
-        const available = pools.filter(pool => pool.length);
+        const available = pools.filter(pool => pool.cards.length);
         if (!available.length) break;
         for (const pool of available) {
             if (deck.length >= rounds) break;
-            deck.push(pool.pop());
+            const positions = pool.cards.pop();
+            const scene = pool.scenes[pool.nextScene];
+            pool.nextScene = (pool.nextScene + 1) % pool.scenes.length;
+            deck.push({ prompt: { positions, scene }, solution: positions });
         }
     }
     return deck;
