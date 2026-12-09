@@ -7,6 +7,7 @@ const cardGames = (() => {
     let pictureScore = 0;
     let picturePending = false;
     let countdownTimer = null;
+    const pictureSizeStorageKey = 'pictureMatchCardSize';
 
     function acceptsAnswer(view) {
         return view && !view.closed && !view.answer && (!Number.isFinite(view.endsAt) || serverTime() < view.endsAt);
@@ -97,6 +98,7 @@ const cardGames = (() => {
         configuredSeats = settings.fruitBellSeats;
         $('fruit-bell-seat-count').value = configuredSeats;
         $('fruit-bell-round-count').value = settings.fruitBellRounds;
+        $('fruit-bell-card-seconds').value = settings.fruitBellCardSeconds;
         $('fruit-bell-advance-mode').value = settings.fruitBellAdvanceMode;
         $('picture-match-round-count').value = settings.pictureMatchRounds;
         $('picture-match-seconds').value = settings.pictureMatchSeconds;
@@ -117,6 +119,7 @@ const cardGames = (() => {
         safeText('fruit-bell-progress', '');
         safeText('fruit-bell-score', '0점');
         safeText('fruit-bell-status', '게임이 시작되면 자동 플레이어가 차례로 카드를 펼쳐요.');
+        $('picture-match-deck').hidden = true;
         $('picture-match-target').replaceChildren();
         $('picture-match-own').replaceChildren();
         safeText('picture-match-progress', '');
@@ -151,6 +154,18 @@ const cardGames = (() => {
 
     function startFruitBell(data) {
         if (syncRound('FRUIT_BELL', data)) renderFruitBell(data);
+    }
+
+    function resizePictureCards() {
+        const deck = $('picture-match-deck');
+        if (!deck.clientWidth) return;
+        const height = $('picture-match-game-area').clientHeight;
+        const scale = Number($('picture-match-size').value) / 100;
+        const base = Math.max(180, Math.min(330, Math.floor(height * 0.32)));
+        const diameter = Math.min(deck.clientWidth, Math.round(base * scale));
+        deck.style.setProperty('--picture-card-diameter', `${diameter}px`);
+        const visibleDiameter = Math.min(diameter, deck.clientWidth);
+        deck.style.setProperty('--picture-symbol-size', `${Math.round(visibleDiameter * 0.13)}px`);
     }
 
     function drawPictureCard(element, pictures, interactive, solutionId) {
@@ -190,12 +205,14 @@ const cardGames = (() => {
 
     function renderPictureMatch(data) {
         const own = $('picture-match-own');
-        const restoreKeyboardFocus = own.contains(document.activeElement) && document.activeElement.matches(':focus-visible');
+        const restoreKeyboardFocus = own.contains(document.activeElement) &&
+            (!CSS.supports('selector(:focus-visible)') || document.activeElement.matches(':focus-visible'));
         const answer = data.score === null && pictureState?.roundId === data.roundId ? pictureState.answer : data.answer;
         const solutionId = data.solution?.id ?? answer?.pictureId;
         pictureState = { ...data, answer };
         if (data.score !== null) pictureScore = data.score;
         picturePending = false;
+        $('picture-match-deck').hidden = false;
         drawPictureCard($('picture-match-target'), data.targetCard, false, solutionId);
         drawPictureCard(own, data.ownCard, !isAdmin, solutionId);
         safeText('picture-match-progress', roundLabel(data));
@@ -204,6 +221,7 @@ const cardGames = (() => {
         safeText('picture-match-own-label', isAdmin ? '학생 카드' : '내 카드');
         const feedback = answer ? answerLabel(answer) : '';
         safeText('picture-match-status', [feedback, data.solution && `공통 그림은 ${data.solution.name} · 교사가 다음으로 넘겨요.`].filter(Boolean).join(' '));
+        resizePictureCards();
         showPictureCountdown(data);
         setInputAvailability();
         if (restoreKeyboardFocus && acceptsAnswer(pictureState)) own.querySelector('button')?.focus({ preventScroll: true });
@@ -217,6 +235,7 @@ const cardGames = (() => {
         for (const [id, event] of [
             ['fruit-bell-seat-count', 'setFruitBellSeats'],
             ['fruit-bell-round-count', 'setFruitBellRounds'],
+            ['fruit-bell-card-seconds', 'setFruitBellCardSeconds'],
             ['fruit-bell-advance-mode', 'setFruitBellAdvanceMode'],
             ['picture-match-round-count', 'setPictureMatchRounds'],
             ['picture-match-seconds', 'setPictureMatchSeconds'],
@@ -226,6 +245,16 @@ const cardGames = (() => {
                 if (isAdmin && socket.connected) socket.emit(event, input.target.value);
             });
         }
+        const size = $('picture-match-size');
+        try {
+            const savedSize = localStorage.getItem(pictureSizeStorageKey);
+            if ([...size.options].some(option => option.value === savedSize)) size.value = savedSize;
+        } catch {}
+        size.addEventListener('change', () => {
+            try { localStorage.setItem(pictureSizeStorageKey, size.value); } catch {}
+            resizePictureCards();
+        });
+        window.addEventListener('resize', resizePictureCards);
         $('fruit-bell-ring').addEventListener('click', () => {
             if (!acceptsAnswer(fruitState) || fruitState.tried || bellPending) return;
             if (sendPlay('fruitBellRing', fruitState.turn)) {

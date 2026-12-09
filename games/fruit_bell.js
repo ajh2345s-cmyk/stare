@@ -10,7 +10,6 @@ const FRUITS = [
 ];
 const COUNTS = [1, 1, 2, 2, 3, 3, 4, 4, 5];
 const FRUIT_DECK = FRUITS.flatMap((_, fruit) => COUNTS.map(count => ({ fruit, count })));
-const CARD_DISPLAY_MS = 5000;
 
 function fiveOfAKind(cards) {
     const totals = FRUITS.map(() => 0);
@@ -25,6 +24,7 @@ module.exports = {
         store.data.fruitBell = {
             maxRounds: store.settings.fruitBellRounds,
             advanceMode: store.settings.fruitBellAdvanceMode,
+            cardDisplayMs: Math.round(store.settings.fruitBellCardSeconds * 1000),
             roundNumber: 0,
             cards: Array(store.settings.fruitBellSeats).fill(null),
             deck: shuffled(FRUIT_DECK),
@@ -82,8 +82,10 @@ module.exports = {
         game.cards[game.seat] = game.deck.pop();
         game.turn++;
         game.tried.clear();
-        // A correct ring never changes the public timing or the visible table.
-        round.endsAt = Date.now() + CARD_DISPLAY_MS;
+        // Schedule each card before accepting guesses so a ring cannot change the visible timing.
+        const variation = Math.round(game.cardDisplayMs * 0.1);
+        const displayMs = game.cardDisplayMs - variation + Math.floor(Math.random() * (2 * variation + 1));
+        round.endsAt = Date.now() + displayMs;
         scheduleCardRoundEnd(store, round, () => {
             if (round.answers.size) this.closeRound(store, logic);
             else this.flipNext(store, logic);

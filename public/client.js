@@ -11,7 +11,7 @@ let mathStairsState = null;
 let mathStairsPlayers = [];
 const gameplayTimers = new Set();
 const roundGames = ['BOND', 'WOLF', 'MISSING', 'MEMORY'];
-const cardRoundGames = ['FRUIT_BELL', 'PICTURE_MATCH'];
+const cardRoundGames = ['FRUIT_BELL', 'PICTURE_MATCH', 'TILE_PUZZLE', 'CUP_ORDER'];
 const narrowScreen = window.matchMedia('(max-width: 600px)');
 
 let updownBuffer = '';
@@ -43,7 +43,9 @@ const gameTitleMap = {
     'MATHSTAIRS_READY': '🪜 수학의 계단', 'MATHSTAIRS': '🪜 수학의 계단',
     'SUDOKU_READY': '🧩 스도쿠', 'SUDOKU': '🧩 스도쿠',
     'FRUIT_BELL_READY': '🔔 과일 다섯', 'FRUIT_BELL': '🔔 과일 다섯',
-    'PICTURE_MATCH_READY': '🃏 같은 그림 찾기', 'PICTURE_MATCH': '🃏 같은 그림 찾기'
+    'PICTURE_MATCH_READY': '🃏 같은 그림 찾기', 'PICTURE_MATCH': '🃏 같은 그림 찾기',
+    'TILE_PUZZLE_READY': '🧩 조각 판 채우기', 'TILE_PUZZLE': '🧩 조각 판 채우기',
+    'CUP_ORDER_READY': '🥤 그림 따라 컵 놓기', 'CUP_ORDER': '🥤 그림 따라 컵 놓기'
 };
 
 const currentMode = () => mode.replace(/_READY$/, '');
@@ -97,6 +99,7 @@ socket.on('disconnect', () => {
     sessionReady = false;
     clearGameplayTimers();
     cardGames.setInputAvailability();
+    assemblyGames.setInputAvailability();
     safeDisplay('countdown-modal', 'none');
     if (!myId) return;
     safeDisplay('connection-status', 'block');
@@ -208,7 +211,8 @@ socket.on('initData', d => {
         const restore = {
             UPDOWN: startUpdown, FIFTY: startFifty, BOND: startBond, WOLF: startWolf,
             MISSING: startMissing, MEMORY: startMemory, MATHSTAIRS: startMathStairs, SUDOKU: startSudoku,
-            FRUIT_BELL: cardGames.startFruitBell, PICTURE_MATCH: cardGames.startPictureMatch
+            FRUIT_BELL: cardGames.startFruitBell, PICTURE_MATCH: cardGames.startPictureMatch,
+            TILE_PUZZLE: assemblyGames.start, CUP_ORDER: assemblyGames.start
         }[currentMode()];
         restore(d.playerState);
     }
@@ -218,6 +222,7 @@ socket.on('initData', d => {
 function applySettings(settings, syncControls = false) {
     updateMemoryReadyDisplay(settings);
     cardGames.configure(settings);
+    assemblyGames.configure(settings.assembly);
     if (gameState !== 'PLAYING' && currentMode() === 'UPDOWN') showUpdownRange(settings.updownMax);
     if (!isAdmin || !syncControls) return;
     const inputs = {
@@ -266,7 +271,7 @@ function updateUI() {
     const adminLabel = $('admin-label-users');
     if (adminLabel) adminLabel.innerHTML = `학생 관리 <span style="color:#f1c40f;font-size:10px;">(접속 ${onlineCount}/${stuCount}명)</span> <span class="toggle-btn">[접기]</span>`;
 
-    ['lobby-view', 'updown-game-area', 'fifty-game-area', 'bond-game-area', 'wolf-game-area', 'missing-game-area', 'memory-game-area', 'math-stairs-game-area', 'sudoku-game-area', 'fruit-bell-game-area', 'picture-match-game-area', 'live-rank', 'status-panel'].forEach(id => safeDisplay(id, 'none'));
+    ['lobby-view', 'updown-game-area', 'fifty-game-area', 'bond-game-area', 'wolf-game-area', 'missing-game-area', 'memory-game-area', 'math-stairs-game-area', 'sudoku-game-area', 'fruit-bell-game-area', 'picture-match-game-area', 'tile-puzzle-game-area', 'cup-order-game-area', 'live-rank', 'status-panel'].forEach(id => safeDisplay(id, 'none'));
 
     safeDisplay('game-waiting', waitingForTurn ? 'grid' : 'none');
     if (waitingForTurn) safeText('game-waiting', hasRounds || cardRoundGames.includes(game) ? '다음 문제부터 참여할 수 있어요.' : '다음 판부터 참여할 수 있어요.');
@@ -274,7 +279,7 @@ function updateUI() {
 
     if (isAdmin) {
         const modeBtns = document.querySelectorAll('.mode-select-btn');
-        ['admin-start-btn', 'admin-next-btn', 'admin-stop-btn', 'admin-force-end-btn', 'admin-force-round-end-btn', 'setting-row-updown', 'admin-updown-answer-box', 'setting-row-fifty', 'setting-row-bond', 'setting-row-wolf', 'setting-row-missing', 'setting-row-memory', 'setting-row-math-stairs', 'setting-row-sudoku', 'setting-row-fruit-bell', 'setting-row-picture-match', 'logout-btn'].forEach(id => safeDisplay(id, 'none'));
+        ['admin-start-btn', 'admin-next-btn', 'admin-stop-btn', 'admin-force-end-btn', 'admin-force-round-end-btn', 'setting-row-updown', 'admin-updown-answer-box', 'setting-row-fifty', 'setting-row-bond', 'setting-row-wolf', 'setting-row-missing', 'setting-row-memory', 'setting-row-math-stairs', 'setting-row-sudoku', 'setting-row-fruit-bell', 'setting-row-picture-match', 'setting-row-tile-puzzle', 'setting-row-cup-order', 'logout-btn'].forEach(id => safeDisplay(id, 'none'));
         if(modeBtns) modeBtns.forEach(b => b.style.display = 'none');
 
         const visBtn = $('toggle-rank-vis-btn');
@@ -371,6 +376,7 @@ function resetGameView() {
     clearGameplayTimers();
     round = null;
     cardGames.reset();
+    assemblyGames.reset();
     clearStatusBoard();
     mathStairsState = null;
     mathStairsPlayers = [];
@@ -479,6 +485,7 @@ function showResult(result) {
     clearGameplayTimers();
     gameState = 'WAITING';
     cardGames.finish();
+    assemblyGames.finish();
     round = null;
     mathStairsState = null;
     notifyMathStairsFrame('reset');
@@ -1204,3 +1211,4 @@ socket.on('sudokuFeedback', data => {
 });
 
 cardGames.bind();
+assemblyGames.bind();

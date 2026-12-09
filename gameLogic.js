@@ -10,7 +10,8 @@ const games = {
     MATHSTAIRS: require('./games/math_stairs'),
     SUDOKU: require('./games/sudoku'),
     FRUIT_BELL: require('./games/fruit_bell'),
-    PICTURE_MATCH: require('./games/picture_match')
+    PICTURE_MATCH: require('./games/picture_match'),
+    ...require('./games/assembly_rounds')
 };
 
 const currentGame = () => games[store.gameMode.replace(/_READY$/, '')];

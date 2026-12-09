@@ -31,10 +31,15 @@ module.exports = {
         sudokuDifficulty: 'EASY',
         fruitBellSeats: 3,
         fruitBellRounds: 5,
+        fruitBellCardSeconds: 3,
         fruitBellAdvanceMode: 'AUTO',
         pictureMatchRounds: 5,
         pictureMatchSeconds: 10,
-        pictureMatchAdvanceMode: 'AUTO'
+        pictureMatchAdvanceMode: 'AUTO',
+        assembly: {
+            TILE_PUZZLE: { rounds: 5, seconds: 60, advanceMode: 'AUTO', pieceCount: 5 },
+            CUP_ORDER: { rounds: 5, seconds: 25, advanceMode: 'AUTO', direction: 'MIX' }
+        }
     },
 
     students() {

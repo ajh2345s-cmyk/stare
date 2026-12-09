@@ -15,6 +15,7 @@ const sudoku = require('./games/sudoku');
 const wolf = require('./games/wolf');
 const fruitBell = require('./games/fruit_bell');
 const pictureMatch = require('./games/picture_match');
+const assemblyGames = require('./games/assembly_rounds');
 const { MAX_CARD_ROUNDS, MAX_PICTURE_SECONDS } = require('./games/card_rounds');
 
 const app = express();
@@ -196,7 +197,7 @@ io.on('connection', (socket) => {
     socket.on('changeModeRequest', (mode) => { 
         try { 
             if (store.players[socket.id]?.isAdmin) {
-                const allowedModes = ['LOBBY', 'UPDOWN_READY', 'FIFTY_READY', 'BOND_READY', 'WOLF_READY', 'MISSING_READY', 'MEMORY_READY', 'MATHSTAIRS_READY', 'SUDOKU_READY', 'FRUIT_BELL_READY', 'PICTURE_MATCH_READY'];
+                const allowedModes = ['LOBBY', 'UPDOWN_READY', 'FIFTY_READY', 'BOND_READY', 'WOLF_READY', 'MISSING_READY', 'MEMORY_READY', 'MATHSTAIRS_READY', 'SUDOKU_READY', 'FRUIT_BELL_READY', 'PICTURE_MATCH_READY', 'TILE_PUZZLE_READY', 'CUP_ORDER_READY'];
                 if (!allowedModes.includes(mode)) return;
                 const wasLocked = store.data.isLocked; 
                 logic.resetGame(mode); 
@@ -340,6 +341,12 @@ io.on('connection', (socket) => {
             broadcastSettings();
         });
     }
+    socket.on('setFruitBellCardSeconds', value => {
+        if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING') return;
+        const seconds = Number.parseFloat(value);
+        if (Number.isFinite(seconds)) store.settings.fruitBellCardSeconds = Math.max(1, Math.min(10, Math.round(seconds * 10) / 10));
+        broadcastSettings();
+    });
     for (const [event, setting] of [
         ['setFruitBellAdvanceMode', 'fruitBellAdvanceMode'],
         ['setPictureMatchAdvanceMode', 'pictureMatchAdvanceMode']
@@ -351,6 +358,22 @@ io.on('connection', (socket) => {
             broadcastSettings();
         });
     }
+
+    socket.on('setAssemblySetting', data => {
+        if (!store.players[socket.id]?.isAdmin || store.gameState !== 'WAITING' || !data) return;
+        const { mode, field, value } = data;
+        if ((mode !== 'TILE_PUZZLE' && mode !== 'CUP_ORDER') || store.gameMode.replace(/_READY$/, '') !== mode ||
+            (typeof value !== 'string' && typeof value !== 'number')) return;
+        const settings = store.settings.assembly[mode];
+        if (field === 'rounds') settings.rounds = clampInt(value, 1, MAX_CARD_ROUNDS, settings.rounds);
+        else if (field === 'seconds') settings.seconds = mode === 'TILE_PUZZLE' ?
+            clampInt(value, 10, 180, settings.seconds) : clampInt(value, 5, 120, settings.seconds);
+        else if (field === 'advanceMode' && ['AUTO', 'MANUAL'].includes(value)) settings.advanceMode = value;
+        else if (field === 'pieceCount' && mode === 'TILE_PUZZLE') settings.pieceCount = clampInt(value, 3, 5, settings.pieceCount);
+        else if (field === 'direction' && mode === 'CUP_ORDER' && ['MIX', 'ROW', 'STACK'].includes(value)) settings.direction = value;
+        else return;
+        broadcastSettings();
+    });
 
     socket.on('adminNextRound', () => {
         try { if (store.players[socket.id]?.isAdmin) logic.nextRound(socket); }
@@ -376,6 +399,7 @@ io.on('connection', (socket) => {
     onPlay('sudokuSubmit', board => sudoku.handleProgress(store, logic, socket.id, board, true));
     onPlay('fruitBellRing', turn => fruitBell.handleInput(store, socket.id, turn), true);
     onPlay('pictureMatchSelect', pictureId => pictureMatch.handleInput(store, logic, socket.id, pictureId), true);
+    onPlay('assemblySubmit', value => assemblyGames[store.gameMode]?.handleInput(store, logic, socket.id, value), true);
     onPlay('mathStairsProgress', value => mathStairs.handleProgress(store, socket.id, value));
     onPlay('mathStairsGameOver', value => mathStairs.handleGameOver(store, socket.id, value, logic));
     socket.on('mathStairsProfile', (data) => { try { mathStairs.handleProfile(store, socket.id, data); } catch(e) { console.error('[socket]', e); } });

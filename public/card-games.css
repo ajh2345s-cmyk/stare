@@ -8,12 +8,13 @@
     align-items: center;
     justify-content: safe center;
     gap: 14px;
-    padding: 58px 16px max(12px, env(safe-area-inset-bottom));
+    padding: 58px 16px 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
     overflow-y: auto;
     text-align: center;
 }
 
-.card-game-guide, .card-game-status { width: min(100%, 580px); flex: none; }
+.card-game-guide, .card-game-status { width: 100%; max-width: 580px; flex: none; }
 .card-game-guide p { margin: 0 0 6px; font-size: clamp(15px, 2.8vw, 20px); font-weight: 750; text-wrap: balance; word-break: keep-all; }
 .card-game-stats { display: flex; justify-content: center; flex-wrap: wrap; gap: 3px 18px; font-weight: 650; }
 .card-round-countdown { min-width: 0; }
@@ -98,22 +99,36 @@
 }
 
 #picture-match-game-area .card-game-status { margin: 3px 0 0; min-height: 1.35em; }
-.picture-match-deck { width: 100%; flex: none; display: grid; justify-items: center; gap: 9px; }
-.picture-match-card { width: min(100%, clamp(180px, 32dvh, 268px)); }
+.picture-match-intro { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; margin-bottom: 6px; }
+.picture-match-intro p { margin: 0 7px 0 0; }
+#picture-match-size {
+    min-height: 32px;
+    padding: 3px;
+    border: 1px solid #77aa99;
+    border-radius: 6px;
+    background: #fffef6;
+    color: #15473c;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+.picture-match-deck { width: 100%; flex: none; display: flex; flex-direction: column; align-items: center; }
+.picture-match-deck[hidden] { display: none; }
+.picture-match-card { width: 180px; width: var(--picture-card-diameter, 180px); max-width: 100%; }
+.picture-match-card + .picture-match-card { margin-top: 9px; }
 .picture-match-card h3 { margin: 0 0 3px; font-size: clamp(13px, 2.9vw, 17px); }
-.picture-match-card:has(.picture-match-circle:empty) { display: none; }
 
 .picture-match-circle {
     position: relative;
-    container-type: inline-size;
     width: 100%;
-    aspect-ratio: 1;
     box-sizing: border-box;
     border: 3px solid #77aa99;
     border-radius: 50%;
     background: radial-gradient(circle, #fffef6 0 66%, #f0f5e9 66.5% 71%, #fffef6 71.5%);
     box-shadow: 0 4px 0 #26594b24;
 }
+
+.picture-match-circle::before { content: ''; display: block; padding-top: 100%; }
 
 .own-card .picture-match-circle {
     border-color: #277968;
@@ -123,18 +138,19 @@
 .picture-tile {
     position: absolute;
     transform: translate(-50%, -50%);
-    display: grid;
-    place-items: center;
-    width: clamp(44px, 25cqw, 80px);
-    aspect-ratio: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26%;
+    height: 26%;
     padding: 0;
     border: 2px solid transparent;
     border-radius: 50%;
     box-sizing: border-box;
     background: transparent;
     color: #15473c;
-    font-size: clamp(21px, 6vw, 39px);
-    font-size: clamp(20px, 15cqw, 42px);
+    font-size: 25px;
+    font-size: var(--picture-symbol-size, 25px);
     line-height: 1;
 }
 
@@ -149,16 +165,16 @@ button.picture-tile.picture-wrong { border-color: #b75b53; background: #fde4dd; 
     .classroom-card-game { padding-inline: 10px; gap: 11px; }
     .fruit-card { border-radius: 10px; }
     .fruit-bell-ring { border-radius: 13px; }
-    #picture-match-game-area { gap: 6px; }
+    #picture-match-game-area { padding-top: 52px; gap: 4px; }
+    .picture-match-intro { margin-bottom: 4px; }
     #picture-match-game-area .card-game-guide p, #picture-match-game-area .card-game-stats { font-size: 14px; }
     #picture-match-game-area .card-game-stats { gap: 3px 10px; }
-    #picture-match-game-area .card-game-status { font-size: 14px; }
-    .picture-match-deck { gap: 6px; }
-    .picture-match-card { width: min(100%, clamp(180px, 31.5dvh, 224px)); }
+    #picture-match-game-area .card-game-status { font-size: 14px; line-height: 1.2; }
+    .picture-match-card + .picture-match-card { margin-top: 4px; }
 }
 
 @media (max-height: 500px) and (orientation: landscape) {
     .classroom-card-game { padding-top: 32px; gap: 7px; }
     .card-game-guide p { font-size: 15px; }
-    .picture-match-deck { gap: 6px; }
+    .picture-match-card + .picture-match-card { margin-top: 6px; }
 }

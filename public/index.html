@@ -6,6 +6,7 @@
     <title>수학 놀이 도구</title>
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="card-games.css">
+    <link rel="stylesheet" href="assembly-games.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head>
 <body>
@@ -186,7 +187,14 @@
 
         <section id="picture-match-game-area" class="classroom-card-game" aria-label="같은 그림 찾기">
             <div class="card-game-guide">
-                <p>두 카드에 공통으로 있는 그림을 아래 카드에서 누르세요.</p>
+                <div class="picture-match-intro">
+                    <p>같은 그림을 누르세요.</p>
+                    <select id="picture-match-size" aria-label="카드 크기">
+                        <option value="100">카드 100%</option>
+                        <option value="125">카드 125%</option>
+                        <option value="150">카드 150%</option>
+                    </select>
+                </div>
                 <div class="card-game-stats">
                     <span id="picture-match-progress"></span>
                     <span id="picture-match-score-box">내 점수 <strong id="picture-match-score">0점</strong></span>
@@ -194,7 +202,7 @@
                 </div>
                 <p id="picture-match-status" class="card-game-status" role="status"></p>
             </div>
-            <div class="picture-match-deck">
+            <div id="picture-match-deck" class="picture-match-deck" hidden>
                 <section class="picture-match-card target-card" aria-labelledby="picture-match-target-label">
                     <h3 id="picture-match-target-label">찾아야 할 카드</h3>
                     <div id="picture-match-target" class="picture-match-circle"></div>
@@ -205,6 +213,67 @@
                 </section>
             </div>
         </section>
+
+        <section id="tile-puzzle-game-area" class="classroom-card-game assembly-game" aria-label="조각 판 채우기">
+            <div class="assembly-header">
+                <div class="card-game-stats">
+                    <span id="tile-puzzle-progress"></span>
+                    <span class="assembly-score">내 점수 <strong id="tile-puzzle-score">0점</strong></span>
+                    <span id="tile-puzzle-timer" class="assembly-timer"></span>
+                </div>
+                <p id="tile-puzzle-status" class="assembly-status" role="status"></p>
+            </div>
+            <div id="tile-puzzle-work" class="assembly-work"></div>
+        </section>
+
+        <section id="cup-order-game-area" class="classroom-card-game assembly-game" aria-label="그림 따라 컵 놓기">
+            <div class="assembly-header">
+                <div class="card-game-stats">
+                    <span id="cup-order-progress"></span>
+                    <span class="assembly-score">내 점수 <strong id="cup-order-score">0점</strong></span>
+                    <span id="cup-order-timer" class="assembly-timer"></span>
+                </div>
+                <p id="cup-order-status" class="assembly-status" role="status"></p>
+            </div>
+            <div id="cup-order-work" class="assembly-work"></div>
+        </section>
+
+        <template id="tile-puzzle-template">
+            <div class="tile-stage">
+                <p class="assembly-instruction">조각을 고르고, 작은 점을 놓을 칸에 맞추세요.</p>
+                <div class="tile-panel" role="group" aria-label="조각을 채울 판"></div>
+                <div class="assembly-tools" data-assembly-action>
+                    <button class="tile-turn" type="button">↻ 90° 돌리기</button>
+                    <button class="tile-flip" type="button">↔ 뒤집기</button>
+                    <button class="tile-remove" type="button">조각 빼기</button>
+                </div>
+                <div class="tile-tray" role="group" aria-label="조각 보관대"></div>
+            </div>
+        </template>
+
+        <template id="cup-order-template">
+            <div class="cup-stage">
+                <p class="assembly-instruction">그림 속 순서대로 컵을 놓고 종을 누르세요.</p>
+                <div class="cup-comparison">
+                    <div class="cup-card">
+                        <h3>그림 카드</h3>
+                        <div class="cup-clue" role="img"></div>
+                        <p class="cup-clue-direction"></p>
+                    </div>
+                    <div class="cup-workspace">
+                        <h3>컵 놓는 곳</h3>
+                        <div class="cup-slots" role="group" aria-label="컵을 놓을 자리"></div>
+                    </div>
+                </div>
+                <div class="cup-tray" role="group" aria-label="컵 보관대" data-assembly-action></div>
+                <div class="assembly-tools cup-tools" data-assembly-action>
+                    <button class="cup-layout-row" type="button">가로 놓기</button>
+                    <button class="cup-layout-stack" type="button">위로 쌓기</button>
+                    <button class="cup-remove" type="button">컵 빼기</button>
+                    <button class="cup-submit" type="button">🔔 종 치기</button>
+                </div>
+            </div>
+        </template>
 
         <div id="math-stairs-game-area" style="display:none; position:absolute; inset:0; width:100%; height:100%; z-index:2200; background:#111827;">
             <iframe id="math-stairs-frame" title="수학의 계단" src="/math_stairs.html" style="display:block; width:100%; height:100%; border:0; margin:0; padding:0; background:#111827;" allow="fullscreen"></iframe>
@@ -258,6 +327,8 @@
                 <button class="admin-btn mode-select-btn" style="background:#6c5ce7; color:#fff;" onclick="req('SUDOKU_READY')">🧩 스도쿠</button>
                 <button class="admin-btn mode-select-btn" style="background:#ffdc7a; color:#432400;" onclick="req('FRUIT_BELL_READY')">🔔 과일 다섯</button>
                 <button class="admin-btn mode-select-btn" style="background:#2a7b73; color:#fff;" onclick="req('PICTURE_MATCH_READY')">🃏 같은 그림 찾기</button>
+                <button class="admin-btn mode-select-btn" style="background:#276487; color:#fff;" onclick="req('TILE_PUZZLE_READY')">🧩 조각 판 채우기</button>
+                <button class="admin-btn mode-select-btn" style="background:#f2a95a; color:#412106;" onclick="req('CUP_ORDER_READY')">🥤 그림 따라 컵 놓기</button>
 
                 <div id="setting-row-updown" style="display:none;">
                     <div class="admin-setting-grid"><label>최대 숫자</label><input type="number" id="updown-max-input" value="100" min="2" max="10000" onchange="socket.emit('setUpdownMax', this.value)"></div>
@@ -313,6 +384,8 @@
                         </select>
                         <label for="fruit-bell-round-count">라운드 수</label>
                         <input id="fruit-bell-round-count" type="number" min="1" max="30" value="5">
+                        <label for="fruit-bell-card-seconds">카드 간격(초)</label>
+                        <input id="fruit-bell-card-seconds" type="number" min="1" max="10" step="0.1" value="3">
                         <label for="fruit-bell-advance-mode">라운드 진행</label>
                         <select id="fruit-bell-advance-mode">
                             <option value="AUTO">자동 넘기기</option>
@@ -335,6 +408,40 @@
                     </div>
                 </div>
 
+                <div id="setting-row-tile-puzzle" style="display:none;">
+                    <div class="admin-setting-grid" data-assembly-mode="TILE_PUZZLE">
+                        <label for="tile-puzzle-piece-count">조각 수</label>
+                        <select id="tile-puzzle-piece-count" data-setting="pieceCount">
+                            <option value="3">3개</option><option value="4">4개</option><option value="5" selected>5개</option>
+                        </select>
+                        <label for="tile-puzzle-round-count">라운드 수</label>
+                        <input id="tile-puzzle-round-count" data-setting="rounds" type="number" min="1" max="30" value="5">
+                        <label for="tile-puzzle-seconds">제한시간(초)</label>
+                        <input id="tile-puzzle-seconds" data-setting="seconds" type="number" min="10" max="180" value="60">
+                        <label for="tile-puzzle-advance-mode">라운드 진행</label>
+                        <select id="tile-puzzle-advance-mode" data-setting="advanceMode">
+                            <option value="AUTO">자동 넘기기</option><option value="MANUAL">교사 넘기기</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="setting-row-cup-order" style="display:none;">
+                    <div class="admin-setting-grid" data-assembly-mode="CUP_ORDER">
+                        <label for="cup-order-direction">그림 방향</label>
+                        <select id="cup-order-direction" data-setting="direction">
+                            <option value="MIX">가로·세로 섞기</option><option value="ROW">가로만</option><option value="STACK">세로만</option>
+                        </select>
+                        <label for="cup-order-round-count">라운드 수</label>
+                        <input id="cup-order-round-count" data-setting="rounds" type="number" min="1" max="30" value="5">
+                        <label for="cup-order-seconds">제한시간(초)</label>
+                        <input id="cup-order-seconds" data-setting="seconds" type="number" min="5" max="120" value="25">
+                        <label for="cup-order-advance-mode">라운드 진행</label>
+                        <select id="cup-order-advance-mode" data-setting="advanceMode">
+                            <option value="AUTO">자동 넘기기</option><option value="MANUAL">교사 넘기기</option>
+                        </select>
+                    </div>
+                </div>
+
                 <button id="admin-start-btn" class="admin-btn" onclick="socket.emit('startGameSignal')" style="background:#ff4757; display:none; margin-top:10px;">게임 시작</button>
                 <button id="admin-next-btn" class="admin-btn" onclick="socket.emit('adminNextRound')" style="background:#6c5ce7; display:none; margin-top:10px;">▶ 다음 문제/라운드</button>
                 <button id="admin-force-round-end-btn" class="admin-btn" onclick="confirmForceRoundEnd()" style="background:#f39c12; display:none; margin-top:5px;">⏳ 라운드 강제 종료</button>
@@ -346,6 +453,8 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <script src="card-games.js"></script>
+    <script src="tile-geometry.js"></script>
+    <script src="assembly-games.js"></script>
     <script src="client.js"></script>
 </body>
 </html>
